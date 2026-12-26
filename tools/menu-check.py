@@ -161,6 +161,20 @@ def choose(w):
     check(missed == 0, f"a menu opens after an entry was chosen ({missed} of {N} missing)")
 
 
+def double(w):
+    """Two clicks on an entry: the second can reach the menu while it closes."""
+    for i in range(N):
+        w.click(VIEW)
+        w.move(ABOUT)
+        # Both clicks in one go, or the second comes too late to find the menu.
+        w.send("down", "up", "down", "up", "wait 0.3")
+        if not app_alive():
+            break
+        w.escape()
+        w.escape()
+    check(app_alive(), f"the app survives a double click on an entry ({i + 1} of {N} tried)")
+
+
 def escape(w):
     missed = left = 0
     for i in range(N):
@@ -268,6 +282,9 @@ def main():
         return
     slide(w)
     choose(w)
+    double(w)
+    if not app_alive():
+        return
     escape(w)
     if NESTED:
         outside(w)
