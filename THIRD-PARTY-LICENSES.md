@@ -74,7 +74,7 @@ Print Queue itself is GPL-3.0-or-later.
 | cosmic-client-toolkit | 0.2.0 | GPL-3.0-only | - |
 | cosmic-config | 1.0.0 | MPL-2.0 (from license text) | [4b89d4518bd1](#text-4b89d4518bd1) |
 | cosmic-config-derive | 1.0.0 | MPL-2.0 (from license text) | [4b89d4518bd1](#text-4b89d4518bd1) |
-| cosmic-ext-print-queue | 0.1.0 | GPL-3.0-or-later | - |
+| cosmic-ext-print-queue | 0.1.1 | GPL-3.0-or-later | - |
 | cosmic-freedesktop-icons | 0.4.0 | MIT | [c712d144d41e](#text-c712d144d41e) |
 | cosmic-keylabel | 0.1.0 | GPL-3.0-or-later | - |
 | cosmic-panel-config | 1.12.0 | GPL-3.0-only (from license text) | [1800343554ad](#text-1800343554ad) |
