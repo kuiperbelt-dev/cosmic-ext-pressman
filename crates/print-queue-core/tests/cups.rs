@@ -465,13 +465,14 @@ fn a_file_is_fetched_only_of_the_job_that_was_meant() {
     let fetched = |id, created| client.document_of(id, created, 1024 * 1024);
     let created = rig.job(mine).created;
     assert_eq!(fetched(mine, created).unwrap(), b"%!PS\nshowpage\n");
-    let asked = rig.answered("CUPS-Get-Document");
-    assert_eq!(asked, 1);
     // A later job that got the same number was made at another time.
     let earlier = created.map(|c| c - 1);
     assert!(matches!(fetched(mine, earlier), Err(Error::NotFound)));
     // Another user's, which this user may fetch as an administrator of the server.
     let created = rig.job(theirs).created;
     assert!(matches!(fetched(theirs, created), Err(Error::NotFound)));
-    assert_eq!(rig.answered("CUPS-Get-Document"), asked);
+    // The server logs a request after answering it, in order: behind this one the log holds all.
+    assert!(fetched(mine, rig.job(mine).created).is_ok());
+    wait("the log", || rig.answered("CUPS-Get-Document") >= 2);
+    assert_eq!(rig.answered("CUPS-Get-Document"), 2);
 }
