@@ -6,7 +6,7 @@
   <project_license>GPL-3.0-or-later</project_license>
 
   <name>Print Queue</name>
-  <summary>Print queue for the COSMIC™ desktop</summary>
+  <summary>See what’s printing, what’s stuck</summary>
 
   <developer id="io.github.prestonbrown">
     <name>Preston Brown</name>
@@ -14,7 +14,9 @@
 
   <description>
     <p>
-      Shows what is printing and what is waiting on CUPS printers, in a window and a panel applet.
+      See what's printing and what's stuck, and pause it or get rid of it, right from the panel.
+      Open the window to move something to the front. If you miss the print queue from the Mac,
+      this is it.
     </p>
     <ul>
       <li>Hold, release, reorder and delete jobs, with Undo</li>
@@ -51,6 +53,7 @@
   </supports>
 
   <provides>
+    <id>com.system76.CosmicApplication</id>
     <binary>cosmic-ext-print-queue</binary>
   </provides>
 
