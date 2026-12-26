@@ -2,6 +2,7 @@
 
 ## 0.1.1 (2026-12-26)
 
+- A new icon that matches the other apps.
 - Double-clicking an entry in a menu no longer closes the app.
 
 ## 0.1.0 (2026-12-26)

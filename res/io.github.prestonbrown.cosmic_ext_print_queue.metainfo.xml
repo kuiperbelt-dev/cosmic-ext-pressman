@@ -60,6 +60,7 @@
   <releases>
     <release version="0.1.1" date="2026-12-26" type="development">
       <description>
+        <p>A new icon that matches the other apps.</p>
         <p>Double-clicking an entry in a menu no longer closes the app.</p>
       </description>
     </release>

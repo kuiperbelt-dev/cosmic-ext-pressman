@@ -1,5 +1,6 @@
 cosmic-ext-print-queue (0.1.1) unstable; urgency=medium
 
+  * A new icon that matches the other apps.
   * Double-clicking an entry in a menu no longer closes the app.
 
  -- Preston Brown <7024735+prestonbrown@users.noreply.github.com>  Sat, 26 Dec 2026 04:15:00 -0500
