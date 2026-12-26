@@ -27,7 +27,7 @@ fn version_and_help_need_no_desktop() {
         assert!(version.status.success());
         assert_eq!(
             String::from_utf8_lossy(&version.stdout),
-            format!("{name} 0.1.0\n")
+            format!("{name} 0.1.1\n")
         );
         let help = run(program, "--help");
         assert!(help.status.success());

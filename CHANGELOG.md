@@ -1,5 +1,9 @@
 # Print Queue changelog
 
+## 0.1.1 (2026-12-26)
+
+- Double-clicking an entry in a menu no longer closes the app.
+
 ## 0.1.0 (2026-12-26)
 
 - A window with each printer's queue: progress, hold and release, delete with Undo, reorder, pause and resume.
