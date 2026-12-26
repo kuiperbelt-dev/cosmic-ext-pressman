@@ -1,0 +1,43 @@
+[package]
+name = "cosmic-ext-print-queue"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "The print queue, for the COSMIC desktop"
+default-run = "cosmic-ext-print-queue"
+repository = "https://github.com/prestonbrown/cosmic-ext-print-queue"
+
+[workspace]
+resolver = "3"
+members = [".", "crates/cosmic-keylabel", "crates/print-queue-core"]
+
+[dependencies]
+print-queue-core = { path = "crates/print-queue-core" }
+# Key names as people read them.
+cosmic-keylabel = { path = "crates/cosmic-keylabel" }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Software renderer only: the GPU renderer starts later and uses more memory.
+libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false, features = ["about", "a11y", "applet", "applet-token", "winit", "wayland", "tokio", "multi-window", "single-instance"] }
+# Tells the applet that the window has written the settings.
+notify = "8"
+# The timer of the applet's Undo.
+tokio = { version = "1", features = ["time"] }
+# Notifications and their clicks, over the session bus.
+zbus = { version = "6", default-features = false, features = ["default-rt"] }
+zruntime = "0.2"
+futures-util = "0.3"
+i18n-embed = { version = "0.16", features = ["fluent-system", "desktop-requester"] }
+i18n-embed-fl = "0.10"
+rust-embed = "8"
+# Reading the thumbnail back, and pictures that were printed. Decoders only for these two.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Ending a program that reads a document together with its sandbox.
+rustix = { version = "1", features = ["fs", "process"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+debug = 1

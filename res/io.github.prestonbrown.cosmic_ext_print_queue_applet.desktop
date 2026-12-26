@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Print Queue
+Comment=Panel icon with your print jobs
+Exec=cosmic-ext-print-queue-applet
+Icon=io.github.prestonbrown.cosmic_ext_print_queue
+Terminal=false
+Categories=COSMIC;
+NoDisplay=true
+StartupNotify=true
+X-CosmicApplet=true
+X-CosmicHoverPopup=Auto
+X-OverflowPriority=10

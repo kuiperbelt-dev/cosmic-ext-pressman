@@ -1,0 +1,24 @@
+Source: cosmic-ext-print-queue
+Section: utils
+Priority: optional
+Maintainer: Preston Brown <7024735+prestonbrown@users.noreply.github.com>
+Build-Depends:
+    debhelper-compat (=13),
+    just (>= 1.13),
+    libssl-dev,
+    libwayland-dev,
+    libxkbcommon-dev,
+    pkg-config,
+    rust-all,
+Standards-Version: 4.6.2
+Homepage: https://github.com/prestonbrown/cosmic-ext-print-queue
+Rules-Requires-Root: no
+
+Package: cosmic-ext-print-queue
+Architecture: amd64 arm64
+Depends: ${misc:Depends}, ${shlibs:Depends}, bubblewrap, libwayland-client0, libxkbcommon0, poppler-utils
+Recommends: cups, system-config-printer
+Description: Print queue for the COSMIC(TM) desktop
+ Print Queue shows what is printing and what is waiting on CUPS printers.
+ Jobs can be held, released, reordered and deleted, and printers paused and
+ resumed. It comes with a panel applet and notifications.

@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<component type="desktop-application">
+  <id>io.github.prestonbrown.cosmic_ext_print_queue</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Print Queue</name>
+  <summary>Print queue for the COSMIC™ desktop</summary>
+
+  <developer id="io.github.prestonbrown">
+    <name>Preston Brown</name>
+  </developer>
+
+  <description>
+    <p>
+      Shows what is printing and what is waiting on CUPS printers, in a window and a panel applet.
+    </p>
+    <ul>
+      <li>Hold, release, reorder and delete jobs, with Undo</li>
+      <li>Pause and resume printers</li>
+      <li>Finished jobs with Print again</li>
+      <li>A picture of the first page of your own jobs</li>
+      <li>Notifications for printer trouble and finished printing</li>
+    </ul>
+  </description>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>The queue</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-print-queue/main/docs/images/queue.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The panel applet</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-print-queue/main/docs/images/applet.png</image>
+    </screenshot>
+  </screenshots>
+
+  <launchable type="desktop-id">io.github.prestonbrown.cosmic_ext_print_queue.desktop</launchable>
+
+  <url type="homepage">https://github.com/prestonbrown/cosmic-ext-print-queue</url>
+
+  <content_rating type="oars-1.1"/>
+
+  <requires>
+    <display_length compare="ge">560</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+
+  <provides>
+    <binary>cosmic-ext-print-queue</binary>
+  </provides>
+
+  <releases>
+    <release version="0.1.0" date="2026-12-26" type="development">
+      <description>
+        <p>First version.</p>
+      </description>
+    </release>
+  </releases>
+</component>
