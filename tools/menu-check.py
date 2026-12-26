@@ -170,7 +170,7 @@ def double(w):
         w.send("down", "up", "down", "up", "wait 0.3")
         if not app_alive():
             break
-        w.escape()
+        # One press, as above.
         w.escape()
     check(app_alive(), f"the app survives a double click on an entry ({i + 1} of {N} tried)")
 
