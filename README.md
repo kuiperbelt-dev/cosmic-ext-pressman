@@ -1,61 +1,99 @@
+<img src="https://kuiperbelt.dev/img/app-print-queue.svg" alt="" width="96" align="right">
+
 # Print Queue
 
-See what is printing and what is waiting, on the COSMIC desktop. A queue window and an icon in the panel,
-for printers set up in CUPS, the printing system Linux shares with macOS.
+See what's printing and what's stuck, and pause it or get rid of it, right from the panel. Open the window to move something to the front. If you miss the print queue from the Mac, this is it.
 
-![The queue window](docs/images/queue.png)
+[Manual](docs/MANUAL.md) · [kuiperbelt.dev/print-queue](https://kuiperbelt.dev/print-queue/) · [What's new](CHANGELOG.md)
 
-- Hold, release, reorder and delete jobs, with Undo
-- Pause and resume printers
-- Finished jobs with "Print again"
-- A picture of the first page of your own jobs
-- Preview or open your own documents
-- Notifications for printer trouble and finished printing
+![The queue window with three printers and six jobs](docs/images/queue.png)
 
-The [manual](docs/MANUAL.md) explains each of these.
+You see the first page of your own jobs, so you know which one is which. You can print a finished job again and get a notification when the printer jams.
 
 ## Install
 
-Download the `.deb` from the
-[releases page](https://github.com/prestonbrown/cosmic-ext-print-queue/releases), then:
+Add my package source once, and you get updates with the rest of your system:
 
 ```sh
-sudo apt install ./cosmic-ext-print-queue_*.deb
+curl -LO https://apt.kuiperbelt.dev/kuiperbelt-archive.deb
+sudo apt install ./kuiperbelt-archive.deb
+sudo apt update
+sudo apt install cosmic-ext-print-queue
 ```
 
-The package is built for x86_64 on Ubuntu 24.04, and also installs on Debian 13. 
+After that all my apps are in COSMIC Store too.
 
-For the panel icon and notifications, open COSMIC Settings, then Desktop, Panel, Configure panel applets.
-Click **Add applet** and add **Print Queue**.
+If you'd rather not add it, download the `.deb` from the [releases page](https://github.com/kuiperbelt-dev/cosmic-ext-print-queue/releases), open a terminal in the folder it's in, and run:
+
+```sh
+sudo apt install ./cosmic-ext-print-queue_*_amd64.deb
+```
+
+It's for Pop!_OS, Ubuntu 24.04 or newer, and Debian 13, on 64-bit Intel and AMD processors. Print Queue is made for COSMIC; the panel icon and the notifications don't work without it.
+
+It shows the printers you've set up on your computer, through CUPS. If you also install [Previewer](https://github.com/kuiperbelt-dev/cosmic-ext-previewer), you can look at all the pages of a job.
+
+## First steps
+
+Add the icon to your panel: in COSMIC Settings, go to Desktop, Panel, Configure panel applets, click **Add applet** and pick **Print Queue**. It shows up while something is printing. The notifications come from it too.
+
+Click the icon to pause or delete a job. **Open queue** opens the window, where you can drag jobs into another order.
+
+| Key | Does |
+|---|---|
+| Space | Look at the document |
+| Delete | Delete the job. **Undo** is there for 8 seconds |
+| Ctrl+↑, Ctrl+↓ | Move the job |
+| Ctrl+Shift+↑ | Print it next |
 
 ## Known limits
 
-- It does not ask for a password. What the server refuses says "Not allowed".
-- Another print server is reached without encryption, and is chosen only with `CUPS_SERVER`.
-- On Ubuntu 24.04 the system may block page pictures. Jobs then show a file icon and no page count.
-- Only PDF, PNG and JPEG files have page pictures.
-- Quitting while a preview was open closes Previewer, also when it now shows another program's file.
+- It has been tried with only one real printer, an Epson.
+- It doesn't ask for a password. What the print server refuses says **Not allowed**.
+- "Page 5 of 12" shows only if your printer reports it.
+- Only PDF, PNG and JPEG files show their first page. On Ubuntu 24.04 the system may block that, and you see a file icon.
+- A print server other than your own computer is chosen with `CUPS_SERVER`, and the connection isn't encrypted.
+- If you quit while a preview is open, Previewer closes too.
 - English only.
 
-## Privacy
+## Privacy and files
 
-Print Queue connects to your print server. While your own job prints, it also asks the printer for the page
-number, and tells it your user name. Job titles are not sent anywhere or written to the log. Its saved
-files hold job numbers and printer names. Documents you preview or open are copied, under the job's title,
-to a private folder that is emptied when you log out.
+Print Queue doesn't collect anything. It talks to your print server and, while your own job prints, to the printer itself for the page number. The printer is told your user name.
 
-## Build from source
+| Where | What |
+|---|---|
+| `~/.config/cosmic-ext-print-queue/settings.json` | Settings |
+| `~/.local/state/cosmic-ext-print-queue/` | Job numbers and printer names, no titles |
 
-Needs a current Rust, `just`, `libssl-dev`, `libwayland-dev`, `libxkbcommon-dev` and `pkg-config`.
+Documents you look at are copied to a private folder that is emptied when you log out.
+
+## Build it yourself
+
+You need a current stable [Rust](https://rustup.rs) and these packages:
 
 ```sh
+sudo apt install build-essential just pkg-config libssl-dev libxkbcommon-dev libwayland-dev \
+  bubblewrap poppler-utils
+git clone https://github.com/kuiperbelt-dev/cosmic-ext-print-queue
+cd cosmic-ext-print-queue
 just build-release
 sudo just install
 ```
 
-Page pictures and page counts need `bubblewrap` and `poppler-utils`.
+`tools/build-deb.sh` makes the `.deb`. Run it on Ubuntu 24.04 with Rust installed; it gets the rest with `apt`.
 
-`just test` needs `cups`, `cups-client`, `dbus`, `bubblewrap`, `poppler-utils` and `python3`. It starts its
-own print servers under `/tmp` and never uses yours.
+`just test` starts print servers of its own under `/tmp` and never uses yours. It needs `cups`, `cups-client`, `dbus` and `python3`.
 
-GPL-3.0-or-later.
+## Feedback and contributing
+
+My apps don't phone home, so I only know what you tell me. What broke, what's missing, what gets on your nerves? [Send feedback](https://kuiperbelt.dev/feedback/) or open an [issue](https://github.com/kuiperbelt-dev/cosmic-ext-print-queue/issues). Tell me if you like something, too.
+
+If you like to tinker, it's all here. Take Print Queue apart, build your own version, send me a pull request.
+
+## License
+
+[GPL-3.0-or-later](LICENSE). The package includes some GPL-3.0-only code from COSMIC, so the package as a whole is GPL-3.0. [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) lists everything built into it.
+
+COSMIC is a trademark of System76, Inc. Print Queue is an independent project and is not affiliated with or endorsed by System76.
+
+This project was written with substantial help from AI coding tools, and reviewed and tested by a human.
