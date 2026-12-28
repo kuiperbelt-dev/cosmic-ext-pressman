@@ -1,4 +1,4 @@
-<img src="https://kuiperbelt.dev/img/app-print-queue.svg" alt="" width="96" align="right">
+<img src="res/dev.kuiperbelt.PrintQueue.svg" alt="" width="96" align="right">
 
 # Print Queue
 
