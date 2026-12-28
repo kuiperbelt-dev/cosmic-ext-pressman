@@ -43,8 +43,8 @@ Click the icon to pause or delete a job. **Open queue** opens the window, where 
 |---|---|
 | Space | Look at the document |
 | Delete | Delete the job. **Undo** is there for 8 seconds |
-| Ctrl+↑, Ctrl+↓ | Move the job |
-| Ctrl+Shift+↑ | Print it next |
+| Alt+↑, Alt+↓ | Move the job |
+| Ctrl+↑ | Print it next |
 
 ## Known limits
 
