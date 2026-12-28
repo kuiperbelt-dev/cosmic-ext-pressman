@@ -172,24 +172,6 @@ impl Rig {
             .unwrap_or_else(|| panic!("unexpected: {said}"))
     }
 
-    /// Prints two made-up documents as one job and returns its number.
-    pub fn send_two_files(&self) -> i32 {
-        let file = self.path("document");
-        let said = run(self
-            .program("lp")
-            .env("LC_ALL", "C")
-            .arg("-h")
-            .arg(&self.socket)
-            .args(["-d", PRINTER])
-            .args([&file, &file]));
-        let id = said
-            .split_whitespace()
-            .nth(3)
-            .and_then(|w| w.rsplit('-').next());
-        id.and_then(|n| n.parse().ok())
-            .unwrap_or_else(|| panic!("unexpected: {said}"))
-    }
-
     /// The job numbers in the order CUPS itself lists them, without `printing`: CUPS lists
     /// the job on the printer by its priority like any other.
     pub fn waiting_by_cups(&self, printing: i32) -> Vec<i32> {

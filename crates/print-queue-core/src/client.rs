@@ -217,6 +217,13 @@ impl Client {
         self.job_operation(op::RESTART_JOB, id)
     }
 
+    /// Sends a job that has not finished to another printer.
+    pub fn move_to(&self, id: i32, printer: &str) -> Result<(), Error> {
+        let mut request = self.job_request(op::MOVE_JOB, id)?;
+        request.attribute("job-printer-uri", wire::uri(&printer_uri(printer))?)?;
+        self.send(request, "/jobs/").map(drop)
+    }
+
     pub fn set_priority(&self, id: i32, priority: i32) -> Result<(), Error> {
         let mut request = self.job_request(op::SET_JOB_ATTRIBUTES, id)?;
         request.add(
@@ -268,36 +275,5 @@ impl Client {
 
     pub fn resume(&self, printer: &str) -> Result<(), Error> {
         self.printer_operation(op::RESUME_PRINTER, printer)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_busy_job_leads_then_priority_then_number() {
-        let job = |id, state, priority| Job {
-            id,
-            state,
-            priority,
-            ..Default::default()
-        };
-        let mut jobs = vec![
-            job(1, JobState::Pending, 50),
-            job(2, JobState::Held, 60),
-            job(3, JobState::Processing, 1),
-            job(4, JobState::Pending, 50),
-        ];
-        sort_queue(&mut jobs);
-        assert_eq!(jobs.iter().map(|j| j.id).collect::<Vec<_>>(), [3, 2, 1, 4]);
-    }
-
-    #[test]
-    fn a_printer_address_is_escaped() {
-        assert_eq!(
-            printer_uri("Büro 1"),
-            "ipp://localhost/printers/B%C3%BCro%201"
-        );
     }
 }

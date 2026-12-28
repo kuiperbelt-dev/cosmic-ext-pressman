@@ -1,8 +1,10 @@
 //! What the panel applet shows, apart from how it looks: the icon on the panel, and the lines of
 //! the popup.
 
+use std::time::{Duration, Instant};
+
 use print_queue_core::words::{JobStatus, PrinterStatus};
-use print_queue_core::{Job, Printer};
+use print_queue_core::{Job, JobState, Printer};
 
 use crate::model::{Model, Row, how_far, progress};
 use crate::settings::Icon;
@@ -23,6 +25,9 @@ pub struct Section {
 #[derive(Debug, Default)]
 pub struct Popup {
     pub sections: Vec<Section>,
+    /// What was refused, and the number of that saying.
+    said: Option<(u64, String)>,
+    sayings: u64,
 }
 
 impl Popup {
@@ -40,6 +45,28 @@ impl Popup {
             .iter()
             .filter_map(|printer| section(model, &printer.name))
             .collect();
+    }
+
+    /// Says that something asked for was refused. The number ends this saying, and no later one.
+    pub fn say(&mut self, words: String) -> u64 {
+        self.sayings += 1;
+        self.said = Some((self.sayings, words));
+        self.sayings
+    }
+
+    pub fn said(&self) -> Option<&str> {
+        self.said.as_ref().map(|(_, words)| words.as_str())
+    }
+
+    /// The time of the saying of this number is up.
+    pub fn unsay(&mut self, number: u64) {
+        if self.said.as_ref().is_some_and(|(n, _)| *n == number) {
+            self.said = None;
+        }
+    }
+
+    pub fn hush(&mut self) {
+        self.said = None;
     }
 
     /// A row has left the queue, so how it ended has to be read.
@@ -112,14 +139,20 @@ pub struct Face {
 
 /// `None` for no icon at all. `pages` gives the pages of a job's file, when known.
 pub fn face(model: &Model, icon: Icon, pages: impl Fn(&Job) -> Option<u32>) -> Option<Face> {
+    // A stopped job waits for nothing: it is not counted, and marks the icon until it goes.
+    let stopped = |j: &&Job| j.state == JobState::Stopped;
+    let failed = model
+        .printers
+        .iter()
+        .any(|p| model.queued(&p.name).any(|j| stopped(&j)));
     let busy: Vec<(&Printer, Vec<&Job>)> = model
         .printers
         .iter()
-        .map(|p| (p, model.queued(&p.name).collect::<Vec<_>>()))
-        .filter(|(_, jobs)| !jobs.is_empty())
+        .map(|p| (p, model.queued(&p.name).filter(|j| !stopped(j)).collect()))
+        .filter(|(_, jobs): &(_, Vec<&Job>)| !jobs.is_empty())
         .collect();
     let count: usize = busy.iter().map(|(_, jobs)| jobs.len()).sum();
-    if count == 0 {
+    if count == 0 && !failed {
         return (icon == Icon::Always).then_some(Face {
             badge: None,
             bar: None,
@@ -128,10 +161,11 @@ pub fn face(model: &Model, icon: Icon, pages: impl Fn(&Job) -> Option<u32>) -> O
     let troubled = busy
         .iter()
         .find(|(p, _)| matches!(PrinterStatus::of(p), PrinterStatus::Trouble(_)));
-    let paused = busy
-        .iter()
-        .all(|(p, _)| PrinterStatus::of(p) == PrinterStatus::Paused);
-    let badge = if troubled.is_some() {
+    let paused = !busy.is_empty()
+        && busy
+            .iter()
+            .all(|(p, _)| PrinterStatus::of(p) == PrinterStatus::Paused);
+    let badge = if troubled.is_some() || failed {
         Badge::Trouble
     } else if paused {
         Badge::Paused
@@ -159,11 +193,18 @@ pub fn face(model: &Model, icon: Icon, pages: impl Fn(&Job) -> Option<u32>) -> O
     })
 }
 
+/// Undo takes the place of the row's delete button, so the second press of a double click on
+/// that lands on it. A press this soon after the deletion is that press, not a wish to undo.
+pub fn second_press(deleted: Option<(i32, Instant)>, id: i32, now: Instant) -> bool {
+    const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+    deleted.is_some_and(|(job, at)| job == id && now.duration_since(at) < DOUBLE_CLICK)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::tests::{ALL, job, printer};
-    use print_queue_core::{JobState, PrinterState, Snapshot};
+    use print_queue_core::Snapshot;
 
     fn model(jobs: Vec<Job>) -> Model {
         let mut model = Model::default();
@@ -197,19 +238,14 @@ mod tests {
     }
 
     #[test]
-    fn a_printer_with_jobs_gets_five_rows_and_a_count_of_the_rest() {
-        let mut jobs = waiting(1..=7, "den");
-        jobs.extend(waiting(8..=8, "attic"));
-        let m = model(jobs);
-        let mut popup = Popup::default();
-        popup.refresh(&m, false);
-        assert_eq!(
-            shape(&popup),
-            [
-                ("attic", vec![8], None),
-                ("den", vec![1, 2, 3, 4, 5], Some(2))
-            ]
-        );
+    fn the_second_press_of_a_double_click_does_not_undo() {
+        let at = Instant::now();
+        let after = |ms| at + Duration::from_millis(ms);
+        let deleted = Some((3, at));
+        assert!(second_press(deleted, 3, after(150)));
+        assert!(!second_press(deleted, 3, after(600)));
+        assert!(!second_press(deleted, 4, after(150)));
+        assert!(!second_press(None, 3, after(150)));
     }
 
     #[test]
@@ -267,83 +303,18 @@ mod tests {
         Some(8)
     }
 
-    fn printing(id: i32, printer: &str, pages_done: u32) -> Job {
-        Job {
-            pages_done,
-            ..job(id, printer, JobState::Processing)
-        }
-    }
-
-    fn with(m: &mut Model, name: &str, state: PrinterState, reasons: &[&str]) {
-        let p = m.printers.iter_mut().find(|p| p.name == name).unwrap();
-        p.state = state;
-        p.reasons = reasons.iter().map(|r| r.to_string()).collect();
-    }
-
     #[test]
-    fn the_icon_shows_only_with_jobs_unless_asked_for_always() {
-        let m = model(vec![]);
-        assert_eq!(face(&m, Icon::WhilePrinting, pages), None);
-        let plain = Face {
-            badge: None,
-            bar: None,
-        };
-        assert_eq!(face(&m, Icon::Always, pages), Some(plain));
-    }
-
-    #[test]
-    fn the_badge_counts_jobs_and_the_bar_follows_the_printer() {
-        let mut jobs = waiting(2..=4, "attic");
-        jobs.push(printing(1, "den", 2));
-        let m = model(jobs);
+    fn a_stopped_job_marks_the_icon_and_is_not_counted() {
+        let stopped = job(1, "attic", JobState::Stopped);
+        let m = model(vec![stopped.clone()]);
         let shown = face(&m, Icon::WhilePrinting, pages).unwrap();
-        assert_eq!(shown.badge, Some(Badge::Count(4)));
-        assert_eq!(shown.bar, Some(0.25));
-        assert_eq!(face(&m, Icon::WhilePrinting, |_| None).unwrap().bar, None);
-    }
-
-    #[test]
-    fn a_deleted_job_is_not_counted() {
-        let mut m = model(waiting(1..=2, "attic"));
-        m.delete(&[1]);
-        let shown = face(&m, Icon::WhilePrinting, pages).unwrap();
-        assert_eq!(shown.badge, Some(Badge::Count(1)));
-        m.delete(&[2]);
-        assert_eq!(face(&m, Icon::WhilePrinting, pages), None);
-    }
-
-    #[test]
-    fn paused_only_when_every_printer_with_jobs_is() {
-        let mut m = model(waiting(1..=2, "attic"));
-        with(&mut m, "attic", PrinterState::Stopped, &["paused"]);
-        let badge = |m: &Model| face(m, Icon::WhilePrinting, pages).unwrap().badge;
-        // The other printer has no jobs, and is not asked.
-        assert_eq!(badge(&m), Some(Badge::Paused));
-        let mut jobs = waiting(1..=2, "attic");
-        jobs.push(job(3, "den", JobState::Pending));
-        update(&mut m, jobs);
-        with(&mut m, "attic", PrinterState::Stopped, &["paused"]);
-        assert_eq!(badge(&m), Some(Badge::Count(3)));
-    }
-
-    #[test]
-    fn trouble_wins_and_keeps_the_bar_of_the_job_it_stopped() {
-        let mut jobs = vec![printing(1, "attic", 1), printing(2, "den", 6)];
-        jobs[1].id = 2;
+        assert_eq!((shown.badge, shown.bar), (Some(Badge::Trouble), None));
+        let mut jobs = waiting(2..=3, "den");
+        jobs.push(stopped);
         let mut m = model(jobs);
-        with(
-            &mut m,
-            "den",
-            PrinterState::Printing,
-            &["media-empty-error"],
-        );
-        let shown = face(&m, Icon::WhilePrinting, pages).unwrap();
-        assert_eq!(shown.badge, Some(Badge::Trouble));
-        assert_eq!(shown.bar, Some(0.75));
-        // Trouble of a printer with nothing to print is no badge.
-        update(&mut m, vec![printing(1, "attic", 1)]);
-        with(&mut m, "den", PrinterState::Idle, &["media-empty-error"]);
-        let shown = face(&m, Icon::WhilePrinting, pages).unwrap();
-        assert_eq!(shown.badge, Some(Badge::Count(1)));
+        let badge = |m: &Model| face(m, Icon::WhilePrinting, pages).unwrap().badge;
+        assert_eq!(badge(&m), Some(Badge::Trouble));
+        m.delete(&[1]);
+        assert_eq!(badge(&m), Some(Badge::Count(2)));
     }
 }

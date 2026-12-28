@@ -26,7 +26,6 @@
 #                     inkjet, photo, all-in-one, large-format, label or pdf. Without one the
 #                     queue is raw and says nothing.
 #   --seconds N       a job stays on the printer at least N seconds (default 0)
-#   --no-files        CUPS does not keep the files of finished jobs
 #   --not-admin       this user may not run the server's printers or others' jobs
 #   --parent PID      stop by itself when process PID is gone
 #   --bus             run a private D-Bus in DIR/bus, where CUPS announces changes
@@ -116,7 +115,7 @@ PPD
 }
 
 start() {
-    local dir="$1" seconds=0 files=Yes admin=yes parent="" printers=() none=no bus=no
+    local dir="$1" seconds=0 admin=yes parent="" printers=() none=no bus=no
     local -A kinds=()
     shift
     while [ $# -gt 0 ]; do
@@ -125,7 +124,6 @@ start() {
             --no-printers) none=yes; shift ;;
             --kind) kinds[${2%%=*}]=${2#*=}; shift 2 ;;
             --seconds) seconds="$2"; shift 2 ;;
-            --no-files) files=No; shift ;;
             --not-admin) admin=no; shift ;;
             --parent) parent="$2"; shift 2 ;;
             --bus) bus=yes; shift ;;
@@ -176,7 +174,7 @@ AccessLogLevel all
 DefaultAuthType Basic
 MaxLogSize 0
 PreserveJobHistory Yes
-PreserveJobFiles $files
+PreserveJobFiles Yes
 <Location />
   Order allow,deny
 </Location>

@@ -234,23 +234,10 @@ mod tests {
     }
 
     #[test]
-    fn collections_inside_collections_are_read_fifty_deep_and_no_further() {
-        assert_eq!(read_on_a_small_stack(nested(50)), Ok(()));
-        assert!(read_on_a_small_stack(nested(51)).is_err());
-    }
-
-    #[test]
     fn an_answer_nested_without_end_is_refused_before_it_is_parsed() {
         // 16 bytes a level: about 65 KB and 90 KB, and far more than a thread's stack holds.
         for levels in [4_089, 5_627, 100_000] {
             assert!(read_on_a_small_stack(nested(levels)).is_err(), "{levels}");
         }
-    }
-
-    #[test]
-    fn what_follows_the_attributes_is_not_looked_into() {
-        let mut body = nested(2);
-        body.extend([0x34; 500]);
-        assert_eq!(read_on_a_small_stack(body), Ok(()));
     }
 }

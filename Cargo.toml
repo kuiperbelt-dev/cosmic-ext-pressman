@@ -1,20 +1,23 @@
 [package]
 name = "cosmic-ext-print-queue"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "The print queue, for the COSMIC desktop"
 default-run = "cosmic-ext-print-queue"
-repository = "https://github.com/prestonbrown/cosmic-ext-print-queue"
+repository = "https://github.com/kuiperbelt-dev/cosmic-ext-print-queue"
 
 [workspace]
 resolver = "3"
-members = [".", "crates/cosmic-keylabel", "crates/print-queue-core"]
+members = ["crates/cosmic-keylabel", "crates/print-queue-core"]
+exclude = ["vendor"]
 
 [dependencies]
 print-queue-core = { path = "crates/print-queue-core" }
 # Key names as people read them.
 cosmic-keylabel = { path = "crates/cosmic-keylabel" }
+# Menus, drawer, sidebar and empty page, copied from the shared library.
+cosmic-ext-parts = { path = "vendor/cosmic-ext-parts" }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

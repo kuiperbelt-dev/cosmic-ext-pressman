@@ -111,12 +111,12 @@ fn a_job_of_someone_else_is_reported_as_not_deleted() {
     // What was kept is said first, so that the refusal does not offer to undo it.
     let kept = expect(&replies, |r| match r {
         Reply::NotDeleted(ids) => Some(ids),
-        Reply::Failed(e) => panic!("refused before saying what was kept: {e}"),
+        Reply::Failed(e, _) => panic!("refused before saying what was kept: {e}"),
         _ => None,
     });
     assert_eq!(kept, [theirs]);
     let e = expect(&replies, |r| match r {
-        Reply::Failed(e) => Some(e),
+        Reply::Failed(e, _) => Some(e),
         _ => None,
     });
     assert!(matches!(e, Error::NotAllowed), "{e}");

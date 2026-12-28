@@ -32,10 +32,13 @@ echo "--- files"
 dpkg -L $packages | grep . | sort > /tmp/files
 dpkg-query -W -f="\${Conffiles}\n" $packages | awk "NF {print \$1}" > /tmp/conffiles
 echo "conffiles: $(tr "\n" " " < /tmp/conffiles)"
-id=io.github.prestonbrown.cosmic_ext_print_queue
+id=dev.kuiperbelt.PrintQueue
+old=io.github.prestonbrown.cosmic_ext_print_queue
 for f in /usr/bin/cosmic-ext-print-queue /usr/bin/cosmic-ext-print-queue-applet \
     /usr/share/applications/$id.desktop \
-    /usr/share/applications/${id}_applet.desktop \
+    /usr/share/applications/$id.Applet.desktop \
+    /usr/share/applications/$old.desktop \
+    /usr/share/applications/${old}_applet.desktop \
     /usr/share/icons/hicolor/scalable/apps/$id.svg \
     /usr/share/icons/hicolor/symbolic/apps/$id-symbolic.svg \
     /usr/share/metainfo/$id.metainfo.xml \

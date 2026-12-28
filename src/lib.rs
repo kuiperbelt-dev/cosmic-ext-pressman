@@ -11,10 +11,10 @@ pub mod format;
 mod icons;
 pub mod keys;
 pub mod launch;
-mod menus;
 pub mod model;
 pub mod notifier;
 pub mod notify;
+pub mod panel;
 pub mod pictures;
 pub mod popup;
 pub mod preview;
@@ -26,11 +26,14 @@ pub mod worker;
 /// The name shown to people.
 pub const APP_NAME: &str = "Print Queue";
 
-/// The application id and the cosmic-config id. Underscores, because libcosmic turns the id into
-/// an object path, which may not hold hyphens.
-pub const APP_ID: &str = "io.github.prestonbrown.cosmic_ext_print_queue";
+/// The application id and the cosmic-config id. No hyphens: libcosmic turns the id into an object
+/// path, which may not hold them.
+pub const APP_ID: &str = "dev.kuiperbelt.PrintQueue";
 /// The applet's own id; its desktop file carries the same name.
-pub const APPLET_ID: &str = "io.github.prestonbrown.cosmic_ext_print_queue_applet";
+pub const APPLET_ID: &str = "dev.kuiperbelt.PrintQueue.Applet";
+/// The applet's name in a panel set up before the ID changed. A hidden desktop file under it starts
+/// the applet, which then puts [`APPLET_ID`] there.
+pub const APPLET_ID_BEFORE: &str = "io.github.prestonbrown.cosmic_ext_print_queue_applet";
 
 /// How long Undo is on offer.
 pub const UNDO_FOR: std::time::Duration = std::time::Duration::from_secs(8);

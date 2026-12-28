@@ -9,7 +9,6 @@ is the number in DIR/paper when that file exists, and otherwise grows by one eve
 from when the job is sent. MODE is what the printer tells a client that is not CUPS:
     pages   impressions and sheets (the default)
     none    a job's state, without any count
-    silent  nothing: the request is read and never answered
 CUPS's own backend is always answered in full.
 
 While DIR/reasons exists, its words are the printer's state reasons.
@@ -28,7 +27,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("directory")
 parser.add_argument("--pages", type=int, default=4)
 parser.add_argument("--seconds-per-page", type=float, default=3.0)
-parser.add_argument("--count", choices=["pages", "none", "silent"], default="pages")
+parser.add_argument("--count", choices=["pages", "none"], default="pages")
 args = parser.parse_args()
 directory = args.directory
 
@@ -217,8 +216,6 @@ def take(connection):
                     return
                 ours = "CUPS" not in headers.get("user-agent", "")
                 note("requests.log", "%s %d" % ("other" if ours else "cups", struct.unpack(">H", body[2:4])[0]))
-                if ours and args.count == "silent":
-                    time.sleep(3600)
                 reply = answer(body, ours)
                 connection.sendall(
                     b"HTTP/1.1 200 OK\r\nContent-Type: application/ipp\r\nContent-Length: %d\r\n\r\n%s"

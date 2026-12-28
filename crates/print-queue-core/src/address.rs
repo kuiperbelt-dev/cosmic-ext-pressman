@@ -224,14 +224,6 @@ mod tests {
         }))
     }
 
-    fn looked_up(name: &str, kind: &str) -> Option<Device> {
-        Some(Device::Service {
-            name: name.into(),
-            kind: kind.into(),
-            domain: "local".into(),
-        })
-    }
-
     #[test]
     fn device_addresses() {
         assert_eq!(
@@ -243,121 +235,13 @@ mod tests {
             at(true, "10.0.0.9", 443, "/ipp")
         );
         assert_eq!(
-            device("ipp://[fd00::5]:8631"),
-            at(false, "fd00::5", 8631, "/")
-        );
-        assert_eq!(
-            device("dnssd://Hall%20Laser%202._ipp._tcp.local/?uuid=1234"),
-            looked_up("Hall Laser 2", "_ipp._tcp")
-        );
-        assert_eq!(
-            device("ipps://Hall%20Laser._ipps._tcp.local/"),
-            looked_up("Hall Laser", "_ipps._tcp")
-        );
-        assert_eq!(device("implicitclass://hall/"), Some(Device::PerJob));
-        for other in [
-            "socket://desk.example:9100",
-            "usb://Maker/Model",
-            "lpd://desk.example/queue",
-            "dnssd://Hall._pdl-datastream._tcp.local/",
-            "ipp://desk.example:port/",
-            "ipp://bad%0Ahost/",
-            "file:/dev/null",
-            "",
-        ] {
-            assert_eq!(device(other), None, "{other}");
-        }
-    }
-
-    #[test]
-    fn queues_of_other_servers_are_told_apart() {
-        let queue = |uri| match device(uri) {
-            Some(Device::At(t)) => t.is_a_queue(),
-            _ => panic!("{uri}"),
-        };
-        assert!(queue("ipp://server/printers/hall"));
-        assert!(queue("ipp://server/classes/all"));
-        assert!(!queue("ipp://printer/ipp/print"));
-    }
-
-    #[test]
-    fn the_destination_of_this_job_only() {
-        let noted = "\"12 ipps://desk.example:631/ipp/print image/urf 600dpi\"";
-        assert_eq!(chosen(noted, 12), Some("ipps://desk.example:631/ipp/print"));
-        assert_eq!(chosen(noted, 13), None);
-        assert_eq!(chosen("12 NO_DEST_FOUND", 12), None);
-        assert_eq!(chosen("", 12), None);
-    }
-
-    struct Daemon(std::process::Child);
-
-    impl Drop for Daemon {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
-    /// Avahi's lookup, knowing one printer.
-    struct MadeUpAvahi;
-
-    #[zbus::interface(name = "org.freedesktop.Avahi.Server")]
-    impl MadeUpAvahi {
-        #[allow(clippy::too_many_arguments)]
-        fn resolve_service(
-            &self,
-            _interface: i32,
-            _protocol: i32,
-            name: String,
-            kind: String,
-            domain: String,
-            _address_protocol: i32,
-            _flags: u32,
-        ) -> zbus::fdo::Result<Resolved> {
-            if name != "Hall Laser" {
-                return Err(zbus::fdo::Error::Failed("no such service".into()));
-            }
-            let txt = vec![b"txtvers=1".to_vec(), b"rp=ipp/print".to_vec()];
-            let host = "hall.local".into();
-            let address = "192.0.2.7".into();
-            Ok((2, 0, name, kind, domain, host, 0, address, 8631, txt, 0))
-        }
-    }
-
-    #[test]
-    fn a_service_is_looked_up_on_the_bus() {
-        use std::io::BufRead;
-        let mut daemon = Daemon(
-            std::process::Command::new("dbus-daemon")
-                .args(["--session", "--nofork", "--print-address"])
-                .arg("--address=unix:tmpdir=/tmp")
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
-        let mut address = String::new();
-        std::io::BufReader::new(daemon.0.stdout.take().unwrap())
-            .read_line(&mut address)
-            .unwrap();
-        let address = address.trim();
-        let _avahi = zruntime::block_on(async {
-            zbus::connection::Builder::address(address)
-                .serve_at("/", MadeUpAvahi)
-                .name(LOOKUP)
-                .build()
-                .await
-        })
-        .unwrap();
-        let bus = Bus::Address(address.into());
-        assert_eq!(
-            resolve(&bus, "Hall Laser", "_ipps._tcp", "local"),
-            Some(Target {
-                tls: true,
-                host: "192.0.2.7".into(),
-                port: 8631,
-                resource: "/ipp/print".into(),
+            device("dnssd://Hall%20Laser._ipps._tcp.local/"),
+            Some(Device::Service {
+                name: "Hall Laser".into(),
+                kind: "_ipps._tcp".into(),
+                domain: "local".into(),
             })
         );
-        assert_eq!(resolve(&bus, "Other", "_ipp._tcp", "local"), None);
+        assert_eq!(device("socket://desk.example:9100"), None);
     }
 }

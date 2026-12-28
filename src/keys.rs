@@ -19,6 +19,10 @@ pub enum Command {
     Down,
     ExtendUp,
     ExtendDown,
+    First,
+    Last,
+    PageUp,
+    PageDown,
     Menu,
     /// The job's document, in the previewer.
     Preview,
@@ -29,12 +33,16 @@ pub enum Command {
     Info,
     PauseResume,
     NextPrinter,
+    ShowQueue,
+    ShowFinished,
     /// Starts the program that adds and removes printers; no key of its own.
     PrinterSettings,
+    /// Sends the selected jobs to the printer at this place in the list; no key of its own.
+    MoveTo(usize),
     Settings,
     Shortcuts,
     About,
-    Close,
+    Quit,
 }
 
 impl Command {
@@ -51,6 +59,10 @@ impl Command {
             Command::Down => fl!("key-down"),
             Command::ExtendUp => fl!("key-extend-up"),
             Command::ExtendDown => fl!("key-extend-down"),
+            Command::First => fl!("key-first"),
+            Command::Last => fl!("key-last"),
+            Command::PageUp => fl!("key-page-up"),
+            Command::PageDown => fl!("key-page-down"),
             Command::Menu => fl!("key-menu"),
             Command::Preview => fl!("preview"),
             Command::Open => fl!("open"),
@@ -58,11 +70,14 @@ impl Command {
             Command::Info => fl!("info"),
             Command::PauseResume => fl!("key-pause-resume"),
             Command::NextPrinter => fl!("key-next-printer"),
-            Command::PrinterSettings => fl!("menu-printer-settings"),
+            Command::ShowQueue => fl!("queue"),
+            Command::ShowFinished => fl!("finished"),
+            Command::PrinterSettings => fl!("add-remove-printers"),
+            Command::MoveTo(_) => fl!("move-to"),
             Command::Settings => fl!("menu-settings"),
             Command::Shortcuts => fl!("menu-shortcuts"),
             Command::About => fl!("menu-about", name = crate::APP_NAME),
-            Command::Close => fl!("menu-close"),
+            Command::Quit => fl!("menu-quit"),
         }
     }
 }
@@ -74,15 +89,20 @@ fn chord(modifiers: &[Modifier], key: Key) -> KeyBind {
     }
 }
 
+/// The other key that quits, as it closes a window elsewhere.
+pub fn close_window() -> KeyBind {
+    chord(&[Ctrl], Key::Character("w".into()))
+}
+
 /// In the order the shortcuts view lists them.
 pub fn table() -> Vec<(Command, KeyBind)> {
     use Command::*;
     let ch = |c: &str| Key::Character(c.into());
     let named = Key::Named;
     vec![
-        (PrintNext, chord(&[Ctrl], named(Named::ArrowUp))),
-        (MoveUp, chord(&[Alt], named(Named::ArrowUp))),
-        (MoveDown, chord(&[Alt], named(Named::ArrowDown))),
+        (PrintNext, chord(&[Ctrl, Shift], named(Named::ArrowUp))),
+        (MoveUp, chord(&[Ctrl], named(Named::ArrowUp))),
+        (MoveDown, chord(&[Ctrl], named(Named::ArrowDown))),
         (HoldRelease, chord(&[Ctrl], ch("h"))),
         (Delete, chord(&[], named(Named::Delete))),
         (Undo, chord(&[Ctrl], ch("z"))),
@@ -91,22 +111,35 @@ pub fn table() -> Vec<(Command, KeyBind)> {
         (Down, chord(&[], named(Named::ArrowDown))),
         (ExtendUp, chord(&[Shift], named(Named::ArrowUp))),
         (ExtendDown, chord(&[Shift], named(Named::ArrowDown))),
+        (First, chord(&[], named(Named::Home))),
+        (Last, chord(&[], named(Named::End))),
+        (PageUp, chord(&[], named(Named::PageUp))),
+        (PageDown, chord(&[], named(Named::PageDown))),
         (Menu, chord(&[Shift], named(Named::F10))),
         (Menu, chord(&[], named(Named::ContextMenu))),
         (Preview, chord(&[], ch(" "))),
         (Open, chord(&[Ctrl], ch("o"))),
+        (ShowQueue, chord(&[Ctrl], ch("1"))),
+        (ShowFinished, chord(&[Ctrl], ch("2"))),
         (Info, chord(&[Ctrl], ch("i"))),
         (PauseResume, chord(&[Ctrl], ch("p"))),
         (NextPrinter, chord(&[Ctrl], named(Named::Tab))),
         (Settings, chord(&[Ctrl], ch(","))),
         (Shortcuts, chord(&[Ctrl], ch("?"))),
-        (Close, chord(&[Ctrl], ch("w"))),
+        (Quit, chord(&[Ctrl], ch("q"))),
+        (Quit, close_window()),
     ]
 }
 
 /// A binding as the row menu and the shortcuts view write it: "Ctrl+↑", "Delete".
 pub fn shown(bind: &KeyBind) -> String {
     cosmic_keylabel::text(bind)
+}
+
+/// The command of a key that went down. `repeat`: it is being held, and the system presses it
+/// again. Delete takes one press for each job.
+pub fn pressed(key: &Key, modifiers: Modifiers, repeat: bool) -> Option<Command> {
+    command(key, modifiers).filter(|&c| !(repeat && c == Command::Delete))
 }
 
 pub fn command(key: &Key, modifiers: Modifiers) -> Option<Command> {
@@ -140,70 +173,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keys_need_exactly_their_modifiers() {
-        let z = Key::Character("Z".into());
-        assert_eq!(command(&z, Modifiers::CTRL), Some(Command::Undo));
-        assert_eq!(command(&z, Modifiers::empty()), None);
-        assert_eq!(command(&z, Modifiers::CTRL | Modifiers::SHIFT), None);
-        assert_eq!(command(&z, Modifiers::CTRL | Modifiers::LOGO), None);
-        assert_eq!(command(&z, Modifiers::CTRL | Modifiers::ALT), None);
-        let up = Key::Named(Named::ArrowUp);
-        assert_eq!(command(&up, Modifiers::empty()), Some(Command::Up));
-        assert_eq!(command(&up, Modifiers::CTRL), Some(Command::PrintNext));
-        assert_eq!(command(&up, Modifiers::ALT), Some(Command::MoveUp));
-        assert_eq!(command(&up, Modifiers::SHIFT), Some(Command::ExtendUp));
-    }
-
-    #[test]
-    fn the_shortcuts_key_is_a_question_mark_and_the_slash_still_works() {
-        let shortcuts = Some(Command::Shortcuts);
-        let shifted = Modifiers::CTRL | Modifiers::SHIFT;
-        for (key, modifiers) in [("?", shifted), ("/", shifted), ("/", Modifiers::CTRL)] {
-            assert_eq!(command(&Key::Character(key.into()), modifiers), shortcuts);
-        }
-        let question = Key::Character("?".into());
-        assert_eq!(command(&question, Modifiers::SHIFT), None);
-    }
-
-    #[test]
-    fn space_previews_and_ctrl_o_opens() {
-        let preview = Some(Command::Preview);
-        let space = Key::Character(" ".into());
-        assert_eq!(command(&space, Modifiers::empty()), preview);
-        assert_eq!(command(&space, Modifiers::CTRL), None);
-        let o = Key::Character("o".into());
-        assert_eq!(command(&o, Modifiers::CTRL), Some(Command::Open));
-    }
-
-    #[test]
-    fn keys_are_written_as_printed() {
-        let written = |command| {
-            table()
-                .iter()
-                .find(|(c, _)| *c == command)
-                .map(|(_, bind)| shown(bind))
-                .unwrap()
-        };
-        assert_eq!(written(Command::PrintNext), "Ctrl+↑");
-        assert_eq!(written(Command::MoveDown), "Alt+↓");
-        assert_eq!(written(Command::HoldRelease), "Ctrl+H");
-        assert_eq!(written(Command::Delete), "Delete");
-        assert_eq!(written(Command::Preview), "Space");
-        let menus: Vec<String> = table()
-            .iter()
-            .filter(|(c, _)| *c == Command::Menu)
-            .map(|(_, bind)| shown(bind))
-            .collect();
-        assert_eq!(menus, ["Shift+F10", "MENU"]);
-    }
-
-    #[test]
-    fn no_two_commands_share_a_key() {
-        let table = table();
-        for (n, (a, x)) in table.iter().enumerate() {
-            for (b, y) in &table[n + 1..] {
-                assert!(x != y, "{a:?} and {b:?}");
-            }
-        }
+    fn a_held_delete_key_deletes_once_and_a_held_arrow_keeps_moving() {
+        let none = Modifiers::empty();
+        let delete = Key::Named(Named::Delete);
+        assert_eq!(pressed(&delete, none, false), Some(Command::Delete));
+        assert_eq!(pressed(&delete, none, true), None);
+        let down = Key::Named(Named::ArrowDown);
+        assert_eq!(pressed(&down, none, true), Some(Command::Down));
     }
 }

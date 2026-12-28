@@ -1,3 +1,3 @@
 # COSMIC finds panel applets by the COSMIC category, which is not in the menu specification.
-cosmic-ext-print-queue: desktop-entry-invalid-category COSMIC [usr/share/applications/io.github.prestonbrown.cosmic_ext_print_queue_applet.desktop]
-cosmic-ext-print-queue: desktop-entry-lacks-main-category [usr/share/applications/io.github.prestonbrown.cosmic_ext_print_queue_applet.desktop]
+cosmic-ext-print-queue: desktop-entry-invalid-category COSMIC [usr/share/applications/dev.kuiperbelt.PrintQueue.Applet.desktop]
+cosmic-ext-print-queue: desktop-entry-lacks-main-category [usr/share/applications/dev.kuiperbelt.PrintQueue.Applet.desktop]

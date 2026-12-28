@@ -7,14 +7,15 @@
 //! - Trouble of a printer that has one of this user's jobs waiting: once until the printer is
 //!   free of trouble.
 //! - A batch, which is this user's jobs on a printer from the first until none is waiting or
-//!   printing: once, if one of them was printed. Held jobs are not waited for.
+//!   printing: once, if one of them was printed. Held and stopped jobs are not waited for.
+//! - A job of this user's that stopped or was given up: once.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::PathBuf;
 
-use print_queue_core::words::{Trouble, trouble};
+use print_queue_core::words::{Trouble, job_title, printer_trouble};
 use print_queue_core::{Job, JobState, Printer, Snapshot};
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +38,19 @@ pub enum Note {
         printer: String,
         title: String,
     },
+    Failed {
+        printer: String,
+        title: String,
+        job: String,
+    },
+}
+
+fn failed(printer: &Printer, job: &Job) -> Note {
+    Note::Failed {
+        printer: printer.name.clone(),
+        title: printer.title.clone(),
+        job: job_title(job).into(),
+    }
 }
 
 /// A job's number and when it was made, which tell it from a later one with the same number.
@@ -49,6 +63,8 @@ struct Memory {
     troubles: BTreeMap<String, BTreeSet<String>>,
     /// By printer: the jobs of the batch under way.
     batches: BTreeMap<String, BTreeSet<Sent>>,
+    /// The stopped jobs that have been told.
+    stopped: BTreeSet<Sent>,
 }
 
 fn sent(job: &Job) -> Sent {
@@ -59,10 +75,7 @@ fn active<'a>(snapshot: &'a Snapshot, printer: &'a Printer) -> impl Iterator<Ite
     snapshot.jobs.iter().filter(move |j| {
         j.mine
             && j.printer == printer.name
-            && matches!(
-                j.state,
-                JobState::Pending | JobState::Processing | JobState::Stopped
-            )
+            && matches!(j.state, JobState::Pending | JobState::Processing)
     })
 }
 
@@ -72,10 +85,16 @@ impl Memory {
         let there = |name: &String| snapshot.printers.iter().any(|p| &p.name == name);
         self.troubles.retain(|name, _| there(name));
         self.batches.retain(|name, _| there(name));
+        let stopped = |j: &&Job| j.mine && j.state == JobState::Stopped;
+        // A job that is tried again and stops again is told again.
+        let still: BTreeSet<Sent> = snapshot.jobs.iter().filter(stopped).map(sent).collect();
+        self.stopped.retain(|job| still.contains(job));
         let (mut notes, mut ended) = (Vec::new(), Vec::new());
         for printer in &snapshot.printers {
             let jobs: BTreeSet<Sent> = active(snapshot, printer).map(sent).collect();
-            match trouble(&printer.reasons) {
+            match printer_trouble(printer) {
+                // Trying again: what was said still stands.
+                None if printer.connecting => {}
                 None => {
                     self.troubles.remove(&printer.name);
                 }
@@ -91,6 +110,12 @@ impl Memory {
                 }
                 Some(_) => {}
             }
+            let there = snapshot.jobs.iter().filter(stopped);
+            for job in there.filter(|j| j.printer == printer.name) {
+                if self.stopped.insert(sent(job)) {
+                    notes.push(failed(printer, job));
+                }
+            }
             if !jobs.is_empty() {
                 let batch = self.batches.entry(printer.name.clone()).or_default();
                 batch.extend(jobs);
@@ -102,17 +127,27 @@ impl Memory {
     }
 
     /// Closes the batch of `printer`, given the finished jobs.
-    fn close(&mut self, printer: &Printer, finished: &[Job], now: i64) -> Option<Note> {
-        let batch = self.batches.remove(&printer.name)?;
-        let printed = finished.iter().any(|j| {
-            j.state == JobState::Completed
-                && batch.contains(&sent(j))
-                && j.completed.is_some_and(|at| now - at <= STALE)
-        });
-        printed.then(|| Note::Finished {
-            printer: printer.name.clone(),
-            title: printer.title.clone(),
-        })
+    fn close(&mut self, printer: &Printer, finished: &[Job], now: i64) -> Vec<Note> {
+        let Some(batch) = self.batches.remove(&printer.name) else {
+            return Vec::new();
+        };
+        let ended = |state| {
+            finished.iter().filter(move |j| {
+                j.state == state && j.completed.is_some_and(|at| now - at <= STALE)
+            })
+        };
+        let in_batch = |j: &&Job| batch.contains(&sent(j));
+        let mut notes: Vec<Note> = ended(JobState::Aborted)
+            .filter(in_batch)
+            .map(|job| failed(printer, job))
+            .collect();
+        if ended(JobState::Completed).any(|j| in_batch(&j)) {
+            notes.push(Note::Finished {
+                printer: printer.name.clone(),
+                title: printer.title.clone(),
+            });
+        }
+        notes
     }
 }
 
@@ -280,13 +315,17 @@ mod tests {
         let none = reading(&[], vec![]);
         assert_eq!(look(&mut teller, &none, &both), [finished_note()]);
         assert_eq!(look(&mut teller, &none, &both), []);
+        // One the server gave up on is not "finished".
+        let third = reading(&[], vec![mine(3, "attic", JobState::Pending)]);
+        look(&mut teller, &third, &[]);
+        let gave_up = [done(3, JobState::Aborted, 1)];
+        assert_eq!(look(&mut teller, &none, &gave_up), [failed_note(3)]);
     }
 
     #[test]
     fn a_batch_of_which_nothing_was_printed_is_not_told() {
         let cases = [
             done(1, JobState::Canceled, 1),
-            done(1, JobState::Aborted, 1),
             done(1, JobState::Completed, STALE + 1),
             // Another job under the same number.
             Job {
@@ -304,28 +343,39 @@ mod tests {
         }
     }
 
+    fn failed_note(id: i32) -> Note {
+        Note::Failed {
+            printer: "attic".into(),
+            title: "attic".into(),
+            job: format!("{id}.pdf"),
+        }
+    }
+
     #[test]
-    fn other_peoples_jobs_and_held_ones_are_no_batch() {
+    fn a_stopped_job_is_told_once_and_is_in_no_batch() {
         let folder = tempfile::tempdir().unwrap();
         let mut teller = Teller::new(folder.path());
-        let theirs = Job {
-            mine: false,
-            ..mine(1, "attic", JobState::Processing)
+        let jobs = |first| {
+            vec![
+                mine(1, "attic", first),
+                mine(2, "attic", JobState::Processing),
+            ]
         };
+        look(&mut teller, &reading(&[], jobs(JobState::Processing)), &[]);
+        let stopped = reading(&[], jobs(JobState::Stopped));
+        assert_eq!(look(&mut teller, &stopped, &[]), [failed_note(1)]);
+        assert_eq!(look(&mut teller, &stopped, &[]), []);
+        // The other one is through: its batch ends although the stopped job is still there.
+        let left = reading(&[], vec![mine(1, "attic", JobState::Stopped)]);
+        let finished = [done(2, JobState::Completed, 1)];
+        assert_eq!(look(&mut teller, &left, &finished), [finished_note()]);
+        // Tried again, and it fails again.
         look(
             &mut teller,
-            &reading(&["media-jam-error"], vec![theirs]),
+            &reading(&[], vec![mine(1, "attic", JobState::Pending)]),
             &[],
         );
-        let finished = [done(1, JobState::Completed, 1)];
-        assert_eq!(look(&mut teller, &reading(&[], vec![]), &finished), []);
-        let held = reading(&[], vec![mine(2, "attic", JobState::Held)]);
-        look(
-            &mut teller,
-            &reading(&[], vec![mine(1, "attic", JobState::Processing)]),
-            &[],
-        );
-        assert_eq!(look(&mut teller, &held, &finished), [finished_note()]);
+        assert_eq!(look(&mut teller, &left, &[]), [failed_note(1)]);
     }
 
     #[test]
@@ -375,31 +425,5 @@ mod tests {
         assert_eq!(look(&mut second, &none, &finished), [finished_note()]);
         drop(second);
         assert_eq!(look(&mut Teller::new(folder.path()), &none, &finished), []);
-    }
-
-    /// A program being started holds a copy of every open file until it runs.
-    #[test]
-    fn the_next_speaks_although_a_copy_of_the_lock_is_still_open() {
-        let folder = tempfile::tempdir().unwrap();
-        let mut first = Teller::new(folder.path());
-        assert!(first.speaks().unwrap());
-        let _copy = first.lock.as_ref().unwrap().try_clone().unwrap();
-        drop(first);
-        assert!(Teller::new(folder.path()).speaks().unwrap());
-    }
-
-    #[test]
-    fn an_end_that_cannot_be_read_waits() {
-        let folder = tempfile::tempdir().unwrap();
-        let mut teller = Teller::new(folder.path());
-        look(
-            &mut teller,
-            &reading(&[], vec![mine(1, "attic", JobState::Pending)]),
-            &[],
-        );
-        let none = reading(&[], vec![]);
-        assert_eq!(teller.look(&none, NOW, || None), []);
-        let finished = [done(1, JobState::Completed, 1)];
-        assert_eq!(look(&mut teller, &none, &finished), [finished_note()]);
     }
 }

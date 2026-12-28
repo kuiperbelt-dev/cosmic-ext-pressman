@@ -14,9 +14,9 @@ import urllib.parse
 from gi.repository import Gio, GLib
 
 log, commands = sys.argv[1], sys.argv[2]
-NAME = "io.github.prestonbrown.cosmic-ext-previewer"
-INTERFACE = "io.github.prestonbrown.cosmic_ext_previewer1"
-PATH = "/io/github/prestonbrown/cosmic_ext_previewer"
+NAME = "dev.kuiperbelt.Previewer"
+INTERFACE = "dev.kuiperbelt.Previewer1"
+PATH = "/dev/kuiperbelt/Previewer"
 XML = f"""<node><interface name="{INTERFACE}">
 <method name="ShowFile"><arg type="s" direction="in"/><arg type="s" direction="in"/></method>
 <method name="Close"/>

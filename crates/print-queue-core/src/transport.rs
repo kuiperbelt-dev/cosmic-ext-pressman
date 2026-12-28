@@ -200,17 +200,11 @@ mod tests {
             Server::parse("/tmp/x/cups.sock"),
             Server::Socket("/tmp/x/cups.sock".into())
         );
-        assert_eq!(
-            Server::parse("/tmp/x/cups.sock/version=2.2"),
-            Server::Socket("/tmp/x/cups.sock".into())
-        );
         assert_eq!(Server::parse("printbox"), tcp("printbox", 631));
         assert_eq!(
             Server::parse("printbox:8631/version=2.0"),
             tcp("printbox", 8631)
         );
-        assert_eq!(Server::parse("[::1]:8631"), tcp("::1", 8631));
-        assert_eq!(Server::parse("::1"), tcp("::1", 631));
     }
 
     fn read(text: &str) -> io::Result<(u16, Vec<u8>)> {

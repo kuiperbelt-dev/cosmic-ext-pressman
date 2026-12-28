@@ -44,9 +44,19 @@ fn parts(note: &Note) -> (String, String, Vec<String>, &str) {
             *trouble == Trouble::FilterMissing && on_path(PRINTER_SETTINGS),
         ),
         Note::Finished { printer, title } => (printer, title, fl!("note-finished"), false),
+        Note::Failed {
+            printer,
+            title,
+            job,
+        } => (
+            printer,
+            title,
+            fl!("note-failed", title = job.as_str()),
+            false,
+        ),
     };
     let button = if settings {
-        ["settings".to_string(), fl!("printer-settings")]
+        ["settings".to_string(), fl!("add-remove-printers")]
     } else {
         ["open".to_string(), fl!("open-queue")]
     };

@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use std::time::Instant;
 
 use cosmic::app::{Core, Task};
 use cosmic::applet::token::subscription::{
@@ -30,9 +31,10 @@ use print_queue_core::{Bus, Client, Job, Journal, Update};
 use crate::model::Model;
 use crate::notifier::Notifier;
 use crate::pictures::Pictures;
-use crate::popup::Popup;
+use crate::popup::{Popup, second_press};
 use crate::preview::{Key as FileKey, Preview};
 use crate::settings::{self, Settings};
+use crate::ui::words_for;
 use crate::viewer::{self, Viewer};
 use crate::worker::{Act, Reply, Worker};
 use crate::{APPLET_ID, PRINTER_SETTINGS, UNDO_FOR, clock, fl, launch, on_path};
@@ -40,6 +42,12 @@ use crate::{APPLET_ID, PRINTER_SETTINGS, UNDO_FOR, clock, fl, launch, on_path};
 /// Runs the applet in the panel.
 pub fn run() -> cosmic::iced::Result {
     fl::init();
+    if let Err(e) = crate::panel::rename() {
+        say!(
+            "{} applet: its name in the panel was not changed: {e}",
+            clock()
+        );
+    }
     let client = Client::from_env();
     say!("{} applet: print server {}", clock(), client.server());
     let (Some(journal), Some(settings)) = (Journal::for_user(), Settings::folder()) else {
@@ -78,7 +86,9 @@ pub enum Message {
     Viewer(viewer::Event),
     /// The time of the note of this number is up.
     NoteExpired(u64),
-    Surface(cosmic::surface::Action),
+    /// The time of the refusal of this number is up.
+    SaidExpired(u64),
+    Surface(cosmic::surface::Action<Message>),
     /// The panel icon was pressed, at this place.
     Open(Rectangle),
     PopupClosed(window::Id),
@@ -90,6 +100,7 @@ pub enum Message {
     Left(window::Id),
     Hold(i32),
     Release(i32),
+    PrintAgain(i32),
     Delete(i32),
     Undo(i32),
     /// The offer of the deletion of this number is over.
@@ -118,7 +129,10 @@ pub struct Applet {
     /// What is said under a job's title about looking at its document.
     note: Option<(i32, String)>,
     notes: u64,
-    pub has_printer_settings: bool,
+    /// The job deleted last, and when.
+    deleted_at: Option<(i32, Instant)>,
+    /// The printer program was asked for and is not installed.
+    pub settings_missing: bool,
     worker: Worker,
     /// Counts deletions, so that the timer of an earlier one does not end a later one.
     deletions: u64,
@@ -214,7 +228,8 @@ impl cosmic::Application for Applet {
             viewer,
             note: None,
             notes: 0,
-            has_printer_settings: on_path(PRINTER_SETTINGS),
+            deleted_at: None,
+            settings_missing: false,
             worker,
             deletions: 0,
             notifier,
@@ -330,18 +345,14 @@ impl Applet {
 
     fn close_popup(&mut self) -> Task<Message> {
         match self.popup_id {
-            Some(id) => cosmic::task::message(cosmic::Action::Cosmic(
-                cosmic::app::Action::Surface(destroy_popup(id)),
-            )),
+            Some(id) => cosmic::task::message(cosmic::Action::Surface(destroy_popup(id))),
             None => Task::none(),
         }
     }
 
     fn open(&mut self, at: Rectangle) -> Task<Message> {
         if let Some(id) = self.popup_id {
-            return cosmic::task::message(cosmic::Action::Cosmic(cosmic::app::Action::Surface(
-                destroy_popup(id),
-            )));
+            return cosmic::task::message(cosmic::Action::Surface(destroy_popup(id)));
         }
         let id = window::Id::unique();
         self.popup_id = Some(id);
@@ -410,7 +421,7 @@ impl Applet {
         Task::none()
     }
 
-    fn reply(&mut self, reply: Reply) {
+    fn reply(&mut self, reply: Reply) -> Task<Message> {
         match reply {
             Reply::Update(Update::Now(snapshot)) => {
                 if let Some(notifier) = &self.notifier {
@@ -437,9 +448,18 @@ impl Applet {
             }
             Reply::Finished(jobs) => self.model.set_finished(jobs),
             Reply::NotDeleted(ids) => self.model.not_deleted(&ids),
-            // The worker logs it, and the next reading shows how things are.
-            Reply::Failed(_) => {}
+            Reply::Failed(e, asked) => {
+                self.model.refused();
+                if self.popup_id.is_some() {
+                    let number = self.popup.say(words_for(&e, asked));
+                    return cosmic::task::future(async move {
+                        tokio::time::sleep(SAY_FOR).await;
+                        Message::SaidExpired(number)
+                    });
+                }
+            }
         }
+        Task::none()
     }
 
     /// Starts the queue window, or with `program` naming it the printer settings, and closes
@@ -460,12 +480,10 @@ impl Applet {
 
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Reply(reply) => {
-                if let Some(reply) = reply.lock().ok().and_then(|mut r| r.take()) {
-                    self.reply(reply);
-                }
-                Task::none()
-            }
+            Message::Reply(reply) => match reply.lock().ok().and_then(|mut r| r.take()) {
+                Some(reply) => self.reply(reply),
+                None => Task::none(),
+            },
             Message::Previewed(key, preview) => {
                 self.pictures.read(key, &preview);
                 if let Some(pages) = preview.pages {
@@ -474,15 +492,15 @@ impl Applet {
                 }
                 Task::none()
             }
-            Message::Surface(action) => {
-                cosmic::task::message(cosmic::Action::Cosmic(cosmic::app::Action::Surface(action)))
-            }
+            Message::Surface(action) => cosmic::task::message(cosmic::Action::Surface(action)),
             Message::Open(at) => self.open(at),
             Message::PopupClosed(id) => {
                 if self.popup_id == Some(id) {
                     self.popup_id = None;
                     self.over = false;
+                    self.settings_missing = false;
                     self.popup.sections.clear();
+                    self.popup.hush();
                     // A failed picture is tried again the next time the popup opens.
                     self.pictures.forget_failed();
                     say!("{} applet: popup closed", clock());
@@ -508,11 +526,16 @@ impl Applet {
             }
             Message::Hold(id) => self.ask(Act::Hold(vec![id])),
             Message::Release(id) => self.ask(Act::Release(vec![id])),
+            Message::PrintAgain(id) => {
+                let act = self.model.print_again(id);
+                self.ask(act)
+            }
             Message::Delete(id) => {
                 let Some(act) = self.model.delete(&[id]) else {
                     return Task::none();
                 };
                 self.worker.ask(act);
+                self.deleted_at = Some((id, Instant::now()));
                 self.deletions += 1;
                 let number = self.deletions;
                 cosmic::task::future(async move {
@@ -520,6 +543,7 @@ impl Applet {
                     Message::Expired(number)
                 })
             }
+            Message::Undo(id) if second_press(self.deleted_at, id, Instant::now()) => Task::none(),
             Message::Undo(id) => match self.model.undo_one(id) {
                 Some(act) => self.ask(act),
                 None => Task::none(),
@@ -535,7 +559,14 @@ impl Applet {
             Message::Pause(printer) => self.ask(Act::Pause(printer)),
             Message::Resume(printer) => self.ask(Act::Resume(printer)),
             Message::OpenQueue => self.start(""),
-            Message::PrinterSettings => self.start(PRINTER_SETTINGS),
+            Message::PrinterSettings => {
+                self.settings_missing = !on_path(PRINTER_SETTINGS);
+                if self.settings_missing {
+                    Task::none()
+                } else {
+                    self.start(PRINTER_SETTINGS)
+                }
+            }
             Message::Token(update) => {
                 match update {
                     TokenUpdate::Init(tokens) => self.tokens = Some(tokens),
@@ -558,6 +589,10 @@ impl Applet {
                 Task::none()
             }
             Message::Viewer(event) => self.viewed(event),
+            Message::SaidExpired(number) => {
+                self.popup.unsay(number);
+                Task::none()
+            }
             Message::NoteExpired(number) => {
                 if number == self.notes {
                     self.note = None;

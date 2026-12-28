@@ -4,8 +4,9 @@ use cosmic::iced::{Alignment, Length};
 use cosmic::widget::menu::{self, Item};
 use cosmic::widget::{self, button, column, row};
 use cosmic::{Element, theme};
-use print_queue_core::words::PrinterStatus;
-use print_queue_core::{Printer, printer_controls};
+use cosmic_ext_parts::{empty, sidebar as parts};
+use print_queue_core::words::{PrinterStatus, Trouble, printer_says, told_apart};
+use print_queue_core::{JobState, Printer, printer_controls};
 
 use super::app::{App, MenuAction, Message};
 use super::{rows, style};
@@ -13,9 +14,6 @@ use crate::keys::{self, Command};
 use crate::model::{Link, Tab};
 use crate::{fl, icons};
 
-const SIDEBAR: f32 = 230.0;
-const SIDEBAR_NARROW: f32 = 200.0;
-const SIDEBAR_ICONS: f32 = 48.0;
 const FOOTER: f32 = 40.0;
 /// Wide enough for "Resume" and "Pause", so that the button stays put.
 const PAUSE: f32 = 112.0;
@@ -29,15 +27,10 @@ fn tabs(app: &App) -> Element<'_, Message> {
 }
 
 pub fn header_center(app: &App) -> Vec<Element<'_, Message>> {
-    if app.model.printer().is_none() || app.tight {
+    if app.model.printer().is_none() || app.form().tight {
         return Vec::new();
     }
     vec![tabs(app)]
-}
-
-/// Whether the list of printers is beside the jobs; one printer needs none.
-fn printers_listed(app: &App) -> bool {
-    app.model.printers.len() > 1
 }
 
 pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
@@ -48,13 +41,29 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
             Item::ButtonDisabled(command.words(), None, MenuAction(command))
         }
     };
-    let mut file = vec![item(Command::Close, true)];
-    if app.has_printer_settings {
-        let settings = item(Command::PrinterSettings, true);
-        file.splice(0..0, [settings, Item::Divider]);
-    }
+    let resumes = app
+        .model
+        .printer()
+        .is_some_and(|p| printer_controls(p).resume);
+    let pause = if resumes {
+        fl!("resume-printer")
+    } else {
+        fl!("pause-printer")
+    };
+    let pause = if app.enabled(Command::PauseResume) {
+        Item::Button(pause, None, MenuAction(Command::PauseResume))
+    } else {
+        Item::ButtonDisabled(pause, None, MenuAction(Command::PauseResume))
+    };
+    let file = vec![
+        pause,
+        Item::Divider,
+        item(Command::PrinterSettings, true),
+        Item::Divider,
+        item(Command::Quit, true),
+    ];
     let act = |command: Command| item(command, app.enabled(command));
-    let edit = vec![
+    let mut edit = vec![
         act(Command::Undo),
         Item::Divider,
         item(Command::SelectAll, !app.model.rows.is_empty()),
@@ -65,11 +74,38 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
         Item::Divider,
         act(Command::HoldRelease),
         act(Command::Delete),
+        act(Command::PrintAgain),
         Item::Divider,
         act(Command::Preview),
         act(Command::Open),
     ];
+    // With one printer there is nowhere to move a job to.
+    let others = app.model.others();
+    if !others.is_empty() {
+        let to = others
+            .iter()
+            .map(|&(at, printer)| {
+                let words = full_name(&app.model.printers, printer);
+                let command = MenuAction(Command::MoveTo(at));
+                if app.enabled(Command::MoveTo(at)) {
+                    Item::Button(words, None, command)
+                } else {
+                    Item::ButtonDisabled(words, None, command)
+                }
+            })
+            .collect();
+        let after = edit
+            .iter()
+            .position(|i| matches!(i, Item::Button(_, _, a) | Item::ButtonDisabled(_, _, a) if a.0 == Command::MoveDown));
+        if let Some(at) = after {
+            edit.insert(at + 1, Item::Folder(fl!("move-to"), to));
+        }
+    }
     let view = vec![
+        item(Command::ShowQueue, true),
+        item(Command::ShowFinished, true),
+        act(Command::NextPrinter),
+        Item::Divider,
         item(Command::Info, app.enabled(Command::Info)),
         Item::Divider,
         item(Command::Settings, true),
@@ -92,9 +128,7 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
             (fl!("menu-view"), view),
         ],
     );
-    let icon = widget::container(widget::icon::from_name("printer-symbolic").size(16))
-        .padding([0, theme::spacing().space_xxs]);
-    vec![icon.into(), bar]
+    vec![bar]
 }
 
 fn status_style(status: PrinterStatus) -> style::TextStyle {
@@ -106,12 +140,18 @@ fn status_style(status: PrinterStatus) -> style::TextStyle {
 
 fn sidebar(app: &App) -> Element<'_, Message> {
     let sp = theme::spacing();
+    let form = app.form();
     let picked = app.model.printer().map(|p| p.name.as_str());
-    let mut list = column::with_capacity(app.model.printers.len()).spacing(sp.space_xxs);
+    let mut list = Vec::with_capacity(app.model.printers.len());
     for printer in &app.model.printers {
         let status = PrinterStatus::of(printer);
         let selected = picked == Some(printer.name.as_str());
         let count = app.model.queued(&printer.name).count();
+        let apart = told_apart(&app.model.printers, printer);
+        let state = match apart {
+            Some(apart) => format!("{apart} · {}", status.text()),
+            None => status.text().to_owned(),
+        };
         let names = column::with_capacity(2)
             .push(style::line(style::body(
                 printer.title.as_str(),
@@ -121,7 +161,7 @@ fn sidebar(app: &App) -> Element<'_, Message> {
                     style::plain
                 },
             )))
-            .push(style::caption(status.text(), status_style(status)))
+            .push(style::line(style::caption(state, status_style(status))))
             .width(Length::Fill);
         let content = row::with_capacity(3)
             .spacing(sp.space_xs)
@@ -133,8 +173,8 @@ fn sidebar(app: &App) -> Element<'_, Message> {
             .push(names)
             .push_maybe((count > 0).then(|| style::caption(count.to_string(), style::muted)));
         let pick = Message::Printer(printer.name.clone());
-        let title = printer.title.clone();
-        list = list.push(if app.tight {
+        let title = full_name(&app.model.printers, printer);
+        list.push(if form.tight {
             let sign = style::sign(
                 icons::printer(status, printer.kind),
                 matches!(status, PrinterStatus::Trouble(_)),
@@ -144,19 +184,15 @@ fn sidebar(app: &App) -> Element<'_, Message> {
             style::side_button(content, selected, title, pick)
         });
     }
-    let mut side = column::with_capacity(2)
-        .push(widget::scrollable(list).height(Length::Fill))
-        .width(Length::Fixed(if app.tight {
-            SIDEBAR_ICONS
-        } else if app.narrow {
-            SIDEBAR_NARROW
-        } else {
-            SIDEBAR
-        }));
-    if app.has_printer_settings {
-        side = side.push(add_printers(app.tight));
-    }
-    side.into()
+    let foot = Some(add_printers(form.tight));
+    widget::container(parts::panel(
+        list,
+        foot,
+        Length::Fixed(form.sidebar()),
+        false,
+    ))
+    .padding([0, 0, sp.space_xxs, 0])
+    .into()
 }
 
 /// An entry of the sidebar that is its icon alone, with its words on hover.
@@ -194,7 +230,7 @@ fn add_printers<'a>(tight: bool) -> Element<'a, Message> {
             style::muted,
         )));
     let words = fl!("add-remove-printers");
-    let entry = if tight {
+    if tight {
         let plus = widget::icon::from_name("list-add-symbolic")
             .size(16)
             .handle();
@@ -206,30 +242,65 @@ fn add_printers<'a>(tight: bool) -> Element<'a, Message> {
         )
     } else {
         style::side_button(content, false, words, Message::PrinterSettings)
+    }
+}
+
+/// The printer's name, with what tells it from another of that name.
+fn full_name(printers: &[Printer], printer: &Printer) -> String {
+    match told_apart(printers, printer) {
+        Some(apart) => format!("{} · {apart}", printer.title),
+        None => printer.title.clone(),
+    }
+}
+
+/// The printer's state, and what it says when the state alone tells little. Before them, what
+/// tells it from another of its name.
+fn under_name<'a>(
+    apart: Option<&str>,
+    printer: &Printer,
+    status: PrinterStatus,
+    color: style::TextStyle,
+) -> Element<'a, Message> {
+    let other = status == PrinterStatus::Trouble(Trouble::Other);
+    let state = match apart {
+        Some(apart) => format!("{apart} · {}", status.text()),
+        None => status.text().to_owned(),
     };
-    widget::container(entry)
-        .height(Length::Fixed(FOOTER))
-        .align_y(Alignment::Center)
-        .into()
+    let Some(words) = printer_says(printer).filter(|_| other) else {
+        return style::line(style::caption(state, color)).into();
+    };
+    let words = format!("{state} · {words}");
+    widget::tooltip(
+        style::line(style::caption(words.clone(), color)),
+        widget::text::body(words),
+        widget::tooltip::Position::Bottom,
+    )
+    .into()
 }
 
 fn strip<'a>(app: &'a App, printer: &'a Printer) -> Element<'a, Message> {
     let sp = theme::spacing();
+    let compact = app.form().compact;
     let status = PrinterStatus::of(printer);
     let trouble = matches!(status, PrinterStatus::Trouble(_));
     let names = column::with_capacity(2)
         .push(style::line(widget::text::title4(printer.title.as_str())))
-        .push(style::caption(status.text(), status_style(status)))
+        .push(under_name(
+            told_apart(&app.model.printers, printer),
+            printer,
+            status,
+            status_style(status),
+        ))
         .width(Length::Fill);
     let mut strip = row::with_capacity(5)
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
         .push(style::circle(icons::printer(status, printer.kind), trouble))
         .push(names);
-    let filter = status == PrinterStatus::Trouble(print_queue_core::words::Trouble::FilterMissing);
-    if filter && app.has_printer_settings {
+    let filter = status == PrinterStatus::Trouble(Trouble::FilterMissing);
+    if filter {
         strip = strip
-            .push(button::standard(fl!("printer-settings")).on_press(Message::PrinterSettings));
+            .push(button::standard(fl!("add-remove-printers")).on_press(Message::PrinterSettings));
     }
     let can = printer_controls(printer);
     if can.pause || can.resume {
@@ -250,7 +321,7 @@ fn strip<'a>(app: &'a App, printer: &'a Printer) -> Element<'a, Message> {
             .spacing(sp.space_xxs)
             .align_y(Alignment::Center)
             .push(widget::icon(widget::icon::from_name(icon).size(16).handle()).size(16))
-            .push(widget::text::body(words.clone()));
+            .push_maybe((!compact).then(|| widget::text::body(words.clone())));
         let pause = button::custom(
             style::on_button(content, can.resume)
                 .center_x(Length::Fill)
@@ -261,18 +332,26 @@ fn strip<'a>(app: &'a App, printer: &'a Printer) -> Element<'a, Message> {
         } else {
             theme::Button::Standard
         })
-        .name(words)
-        .width(Length::Fixed(PAUSE))
+        .name(words.clone())
+        .width(Length::Fixed(if compact { 40.0 } else { PAUSE }))
         .height(Length::Fixed(32.0))
         .on_press(message);
-        strip = strip.push(pause);
+        strip = if compact {
+            strip.push(widget::tooltip(
+                pause,
+                widget::text::body(words),
+                widget::tooltip::Position::Bottom,
+            ))
+        } else {
+            strip.push(pause)
+        };
     }
     // With no list of printers there is no entry under it.
-    if !filter && !printers_listed(app) && app.has_printer_settings {
+    if !filter && !app.printers_listed() {
         strip = strip.push(
             button::icon(widget::icon::from_name("emblem-system-symbolic").size(16))
-                .name(fl!("printer-settings"))
-                .tooltip(fl!("printer-settings"))
+                .name(fl!("add-remove-printers"))
+                .tooltip(fl!("add-remove-printers"))
                 .on_press(Message::PrinterSettings),
         );
     }
@@ -288,22 +367,6 @@ fn strip<'a>(app: &'a App, printer: &'a Printer) -> Element<'a, Message> {
         .into()
 }
 
-/// An icon and a line in the middle of the window.
-fn empty<'a>(
-    words: String,
-    action: Option<Element<'a, Message>>,
-    icon: &'a str,
-) -> Element<'a, Message> {
-    let sp = theme::spacing();
-    let block = column::with_capacity(3)
-        .spacing(sp.space_s)
-        .align_x(Alignment::Center)
-        .push(style::big_circle(icon))
-        .push(widget::text::title4(words))
-        .push_maybe(action);
-    widget::container(block).center(Length::Fill).into()
-}
-
 /// The entries of a row's menu, with `None` for a line between them.
 pub fn menu_entries(app: &App) -> Vec<Option<Command>> {
     use Command::*;
@@ -317,7 +380,12 @@ pub fn menu_entries(app: &App) -> Vec<Option<Command>> {
             Some(Info),
         ];
     }
-    vec![
+    let stopped = app
+        .model
+        .cursor
+        .and_then(|id| app.model.job(id))
+        .is_some_and(|job| job.state == JobState::Stopped);
+    let mut entries = vec![
         Some(Preview),
         Some(Open),
         None,
@@ -325,24 +393,45 @@ pub fn menu_entries(app: &App) -> Vec<Option<Command>> {
         Some(MoveUp),
         Some(MoveDown),
         None,
-        Some(HoldRelease),
+        Some(if stopped { PrintAgain } else { HoldRelease }),
         Some(Delete),
         None,
-        Some(Info),
-    ]
+    ];
+    let others = app.model.others();
+    if !others.is_empty() {
+        entries.extend(others.iter().map(|&(at, _)| Some(MoveTo(at))));
+        entries.push(None);
+    }
+    entries.push(Some(Info));
+    entries
 }
 
 pub fn row_menu<'a>(app: &'a App, cursor: Option<usize>) -> Element<'a, Message> {
     let sp = theme::spacing();
     let mut list = column::with_capacity(11).padding(sp.space_xxs);
     let mut at = 0;
+    let mut headed = false;
     for entry in menu_entries(app) {
         let Some(command) = entry else {
             list = list.push(widget::container(style::divider()).padding([sp.space_xxs, 0]));
             continue;
         };
-        let words = if command == Command::HoldRelease {
+        if let Command::MoveTo(_) = command
+            && !headed
+        {
+            headed = true;
+            let heading = style::caption(fl!("move-to"), style::muted);
+            list = list.push(widget::container(heading).padding([sp.space_xxxs, sp.space_xs]));
+        }
+        let words = if let Command::MoveTo(to) = command {
+            let printers = &app.model.printers;
+            printers
+                .get(to)
+                .map_or_else(String::new, |p| full_name(printers, p))
+        } else if command == Command::HoldRelease {
             app.hold_words()
+        } else if command == Command::PrintAgain && app.model.tab() == Tab::Queue {
+            fl!("try-again")
         } else {
             command.words()
         };
@@ -377,24 +466,55 @@ pub fn row_menu<'a>(app: &'a App, cursor: Option<usize>) -> Element<'a, Message>
 
 fn footer<'a>(app: &'a App) -> Element<'a, Message> {
     let sp = theme::spacing();
-    let mut line = row::with_capacity(6)
-        .spacing(sp.space_xs)
-        .align_y(Alignment::Center)
-        .push(style::caption(app.summary(), style::muted).width(Length::Fill));
-    if app.model.selected.len() > 1 {
+    let compact = app.form().compact;
+    let several = app.model.selected.len() > 1;
+    let mut buttons: Vec<Element<'a, Message>> = Vec::with_capacity(4);
+    if several {
         let all = |command| app.enabled(command).then_some(Message::Command(command));
-        line = line
-            .push(button::standard(fl!("print-next")).on_press_maybe(all(Command::PrintNext)))
-            .push(button::standard(fl!("hold")).on_press_maybe(
-                (!app.selected_that(|c| c.hold).is_empty()).then_some(Message::HoldSelected),
-            ))
-            .push(button::standard(fl!("release")).on_press_maybe(
-                (!app.selected_that(|c| c.release).is_empty()).then_some(Message::ReleaseSelected),
-            ))
-            .push(button::standard(fl!("delete")).on_press_maybe(all(Command::Delete)));
+        let trash = widget::icon::from_name("edit-delete-symbolic").size(16);
+        buttons.extend([
+            button::standard(fl!("print-next"))
+                .on_press_maybe(all(Command::PrintNext))
+                .into(),
+            button::standard(fl!("hold"))
+                .on_press_maybe(
+                    (!app.selected_that(|c| c.hold).is_empty()).then_some(Message::HoldSelected),
+                )
+                .into(),
+            button::standard(fl!("release"))
+                .on_press_maybe(
+                    (!app.selected_that(|c| c.release).is_empty())
+                        .then_some(Message::ReleaseSelected),
+                )
+                .into(),
+            button::standard(fl!("delete"))
+                .leading_icon(trash)
+                .on_press_maybe(all(Command::Delete))
+                .into(),
+        ]);
     }
+    // In a compact window the buttons have the whole width, and wrap.
+    let line: Element<'a, Message> = if several && compact {
+        widget::container(widget::flex_row(buttons).spacing(sp.space_xxs))
+            .padding([sp.space_xxs, 0])
+            .into()
+    } else {
+        let summary = style::caption(app.summary(), style::muted).width(Length::Fill);
+        let mut line = row::with_capacity(5)
+            .spacing(sp.space_xs)
+            .align_y(Alignment::Center)
+            .push(summary);
+        for one in buttons {
+            line = line.push(one);
+        }
+        line.into()
+    };
     widget::container(line)
-        .height(Length::Fixed(FOOTER))
+        .height(if several && compact {
+            Length::Shrink
+        } else {
+            Length::Fixed(FOOTER)
+        })
         .align_y(Alignment::Center)
         .into()
 }
@@ -407,16 +527,15 @@ pub fn content(app: &App) -> Element<'_, Message> {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into(),
-            Link::Lost => empty(fl!("server-lost"), None, "dialog-warning-symbolic"),
-            Link::Up => empty(
-                fl!("no-printers"),
-                app.has_printer_settings.then(|| {
-                    button::suggested(fl!("printer-settings"))
-                        .on_press(Message::PrinterSettings)
-                        .into()
-                }),
-                "printer-symbolic",
-            ),
+            Link::Lost => empty::page("dialog-warning-symbolic", fl!("server-lost"))
+                .buttons(Some((fl!("try-again"), Message::LookAgain)))
+                .view(),
+            Link::Up => {
+                let settings = Some((fl!("add-printer"), Message::PrinterSettings));
+                empty::page("printer-symbolic", fl!("no-printers"))
+                    .buttons(settings)
+                    .view()
+            }
         };
     };
     let list = if app.model.rows.is_empty() {
@@ -424,7 +543,7 @@ pub fn content(app: &App) -> Element<'_, Message> {
             Tab::Queue => fl!("no-jobs"),
             Tab::Finished => fl!("no-finished"),
         };
-        empty(words, None, "printer-symbolic")
+        empty::page("printer-symbolic", words).view()
     } else {
         rows::list(app, printer)
     };
@@ -436,18 +555,24 @@ pub fn content(app: &App) -> Element<'_, Message> {
     )
     .on_enter(Message::OverList(true))
     .on_exit(Message::OverList(false));
-    let page = column::with_capacity(4)
+    // The switch and the strip are one child, so that the list keeps its place among its
+    // siblings, and with it how far it is scrolled, when the switch comes and goes.
+    let top = column::with_capacity(2)
         .spacing(sp.space_xxs)
         .push_maybe(
-            app.tight
+            app.form()
+                .tight
                 .then(|| widget::container(tabs(app)).center_x(Length::Fill)),
         )
-        .push(strip(app, printer))
+        .push(strip(app, printer));
+    let page = column::with_capacity(3)
+        .spacing(sp.space_xxs)
+        .push(top)
         .push(list)
         .push(footer(app))
         .width(Length::Fill);
     let mut whole = row::with_capacity(2).spacing(sp.space_s);
-    if printers_listed(app) {
+    if app.printers_listed() {
         whole = whole.push(sidebar(app));
     }
     widget::container(whole.push(page))

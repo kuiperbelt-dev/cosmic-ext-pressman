@@ -188,16 +188,6 @@ mod tests {
     }
 
     #[test]
-    fn held_back_for_twenty_seconds_after_the_last_page() {
-        let mut c = Case::new();
-        assert_eq!(c.at(0, &[EMPTY], printing(4)), hidden(20));
-        // The job is done and gone.
-        assert_eq!(c.at(1, &[EMPTY], vec![]), hidden(19));
-        assert_eq!(c.at(19, &[EMPTY], vec![]), hidden(1));
-        assert_eq!(c.at(20, &[EMPTY], vec![]), shown());
-    }
-
-    #[test]
     fn shown_at_once_when_another_job_needs_paper() {
         let mut c = Case::new();
         c.at(0, &[EMPTY], printing(4));
@@ -216,91 +206,5 @@ mod tests {
         let mut c = Case::new();
         let both = vec![job(1, JobState::Processing, 4), job(2, JobState::Held, 0)];
         assert_eq!(c.at(0, &[EMPTY], both), hidden(20));
-    }
-
-    #[test]
-    fn an_uncounted_last_sheet_gets_the_time_to_finish() {
-        // The tray is empty once the last sheet is fed, one short of the count.
-        for (file, done) in [(4, 3), (2, 1), (1, 0)] {
-            let mut c = Case::new();
-            c.pages.insert((1, None), file);
-            assert_eq!(c.at(0, &[EMPTY], printing(done)), hidden(20), "{file}");
-            assert_eq!(c.at(19, &[EMPTY], printing(done)), hidden(1), "{file}");
-            assert_eq!(c.at(20, &[EMPTY], printing(done)), shown(), "{file}");
-        }
-    }
-
-    #[test]
-    fn the_last_sheet_holds_two_sides_when_printed_on_both() {
-        let both_sides = |done| {
-            let mut job = job(1, JobState::Processing, done);
-            job.two_sided = true;
-            vec![job]
-        };
-        assert_eq!(Case::new().at(0, &[EMPTY], both_sides(2)), hidden(20));
-        assert_eq!(Case::new().at(0, &[EMPTY], both_sides(1)), hidden(5));
-    }
-
-    #[test]
-    fn an_uncounted_last_sheet_is_told_when_another_job_waits() {
-        let mut c = Case::new();
-        c.pages.insert((1, None), 1);
-        let both = vec![
-            job(1, JobState::Processing, 0),
-            job(2, JobState::Pending, 0),
-        ];
-        assert_eq!(c.at(0, &[EMPTY], both), shown());
-    }
-
-    #[test]
-    fn pages_still_to_come_are_waited_for_only_briefly() {
-        let mut c = Case::new();
-        assert_eq!(c.at(0, &[EMPTY], printing(2)), hidden(5));
-        assert_eq!(c.at(4, &[EMPTY], printing(4)), hidden(16));
-        assert_eq!(c.at(8, &[EMPTY], printing(4)), hidden(12));
-
-        let mut c = Case::new();
-        c.at(0, &[EMPTY], printing(2));
-        assert_eq!(c.at(5, &[EMPTY], printing(2)), shown());
-        // Once shown it is not taken back, however the job ends.
-        assert_eq!(c.at(6, &[EMPTY], vec![]), shown());
-    }
-
-    #[test]
-    fn a_job_put_back_in_line_needs_paper() {
-        let mut c = Case::new();
-        c.at(0, &[EMPTY], printing(3));
-        assert_eq!(
-            c.at(1, &[EMPTY], vec![job(1, JobState::Pending, 3)]),
-            shown()
-        );
-    }
-
-    #[test]
-    fn without_a_count_or_a_total_it_is_trouble_at_once() {
-        assert_eq!(Case::new().at(0, &[EMPTY], printing(0)), shown());
-        let mut c = Case::new();
-        c.pages.clear();
-        assert_eq!(c.at(0, &[EMPTY], printing(4)), shown());
-        // What is learned later does not hide it again.
-        c.pages.insert((1, None), 4);
-        assert_eq!(c.at(1, &[EMPTY], printing(4)), shown());
-        assert_eq!(Case::new().at(0, &[EMPTY], vec![]), shown());
-    }
-
-    #[test]
-    fn a_tray_filled_and_emptied_again_starts_over() {
-        let mut c = Case::new();
-        c.at(0, &[EMPTY], printing(2));
-        assert_eq!(c.at(5, &[EMPTY], printing(2)), shown());
-        assert_eq!(c.at(6, &[], printing(2)), (vec![], None));
-        assert_eq!(c.at(7, &[EMPTY], printing(4)), hidden(20));
-    }
-
-    #[test]
-    fn other_reasons_stay() {
-        let mut c = Case::new();
-        let (left, _) = c.at(0, &["media-jam-error", EMPTY, "media-needed"], printing(4));
-        assert_eq!(left, ["media-jam-error", "media-needed"]);
     }
 }

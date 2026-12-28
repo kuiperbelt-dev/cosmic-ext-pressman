@@ -134,20 +134,27 @@ act() {
         move 460 570
         ;;
     jobinfo)
-        click 250 "$(y 3)"
+        click 250 "$(y 1)"
         chord ctrl i
         ;;
     supplies) chord ctrl i ;;
-    settings) chord ctrl comma ;;
+    # With the applet in the panel, its settings can be changed.
+    settings)
+        local panel="$RIG/app/config/cosmic/com.system76.CosmicPanel.Panel/v1"
+        mkdir -p "$panel"
+        echo 'Some(["dev.kuiperbelt.PrintQueue.Applet"])' >"$panel/plugins_center"
+        pause 1
+        chord ctrl comma
+        ;;
     shortcuts) vdesk sh wtype -M ctrl -M shift -k slash -m shift -m ctrl >/dev/null ;;
     about)
-        click 160 24
-        click 230 166
+        click 128 24
+        click 200 166
         ;;
     # The sidebar, from the top: Attic Inkjet, Front Room Laser, Label Maker, Studio Photo.
     printers | largeprinters) ;;
     main | kinds) click 120 134 ;;
-    filemenu) click 66 24 ;;
+    filemenu) click 30 24 ;;
     # The icon is in the middle of the screen.
     applet) click 460 300 ;;
     trouble) click 120 134 ;;

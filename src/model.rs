@@ -60,6 +60,23 @@ pub enum Notice {
     /// The job that was printing: taking it back prints it from the start.
     Stopped(String),
     Several(usize),
+    /// Jobs sent to the printer of this name; one is named by its title.
+    Moved {
+        title: Option<String>,
+        count: usize,
+        to: String,
+    },
+}
+
+/// Jobs sent to another printer, while Undo is on offer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Moved {
+    ids: Vec<i32>,
+    /// The queue they came from.
+    from: String,
+    title: Option<String>,
+    /// The name of the printer they went to.
+    to: String,
 }
 
 #[derive(Debug, Default)]
@@ -73,6 +90,9 @@ pub struct Model {
     /// Jobs not to show: being deleted, or deleted and not yet gone from the server's list.
     hidden: BTreeSet<i32>,
     deleted: Vec<Deleted>,
+    moved: Option<Moved>,
+    /// Jobs on their way back, to be selected when they are listed again.
+    returning: BTreeSet<i32>,
     pub rows: Vec<Row>,
     /// Finished jobs, newest first, as last read.
     finished: Vec<Job>,
@@ -106,6 +126,16 @@ impl Model {
             self.picked = self.busiest().map(|p| p.name.clone());
         }
         self.rebuild();
+        let back: BTreeSet<i32> = self
+            .live()
+            .map(|j| j.id)
+            .filter(|id| self.returning.contains(id))
+            .collect();
+        if let Some(&first) = back.first() {
+            self.select_only(first);
+            self.selected = back;
+            self.returning.clear();
+        }
     }
 
     pub fn lost(&mut self) {
@@ -263,6 +293,13 @@ impl Model {
         if self.hidden.contains(&id) {
             return JobStatus::Deleted;
         }
+        let was = self.rows.iter().find(|r| r.job.id == id);
+        if let (Some(row), Some(job)) = (was, self.latest(id))
+            && !job.state.is_finished()
+            && job.printer != row.job.printer
+        {
+            return JobStatus::Moved;
+        }
         match self.latest(id) {
             Some(job) => JobStatus::of(job, self.printer_of(job)),
             None => JobStatus::Finished,
@@ -306,7 +343,8 @@ impl Model {
         let last = ids.len() - 1;
         let next = match self.cursor.and_then(|c| ids.iter().position(|&i| i == c)) {
             Some(at) => at.saturating_add_signed(by).min(last),
-            None if by < 0 => last,
+            // Up and End start at the bottom; everything else at the top.
+            None if by == -1 || by == isize::MAX => last,
             None => 0,
         };
         let id = ids[next];
@@ -370,6 +408,50 @@ impl Model {
         })
     }
 
+    /// The printers other than the one on screen, with their places in [`Model::printers`].
+    pub fn others(&self) -> Vec<(usize, &Printer)> {
+        let here = self.printer().map(|p| p.name.clone());
+        let others = self.printers.iter().enumerate();
+        others
+            .filter(|(_, p)| Some(&p.name) != here.as_ref())
+            .collect()
+    }
+
+    /// Sends jobs to the printer at place `to`. Deletions on offer become final first: Undo is
+    /// for the latest thing done.
+    pub fn move_to(&mut self, ids: &[i32], to: usize) -> Vec<Act> {
+        let Some(from) = self.printer().cloned() else {
+            return Vec::new();
+        };
+        let Some(target) = self.printers.get(to).filter(|p| p.name != from.name) else {
+            return Vec::new();
+        };
+        let (queue, name) = (target.name.clone(), target.title.clone());
+        let jobs: Vec<&Job> = ids
+            .iter()
+            .filter_map(|&id| self.job(id))
+            .filter(|job| job_controls(job, &from).move_to)
+            .collect();
+        if jobs.is_empty() {
+            return Vec::new();
+        }
+        let title = (jobs.len() == 1).then(|| print_queue_core::words::job_title(jobs[0]).into());
+        let ids: Vec<i32> = jobs.iter().map(|j| j.id).collect();
+        let next = self.after(&ids);
+        let mut acts: Vec<Act> = self.commit().into_iter().collect();
+        self.moved = Some(Moved {
+            ids: ids.clone(),
+            from: from.name,
+            title,
+            to: name,
+        });
+        if let Some(id) = next {
+            self.select_only(id);
+        }
+        acts.push(Act::MoveTo { ids, to: queue });
+        acts
+    }
+
     /// The job a drop on row `target` puts the dragged ones in front of.
     pub fn drop_before(&self, ids: &[i32], target: usize) -> Option<i32> {
         let movable = self.movable();
@@ -382,6 +464,8 @@ impl Model {
 
     /// Something asked for did not happen: show what the server last said.
     pub fn refused(&mut self) {
+        self.moved = None;
+        self.returning.clear();
         if !self.wanted.is_empty() {
             self.wanted.clear();
             self.rows.clear();
@@ -433,15 +517,46 @@ impl Model {
         if undoable.is_empty() && at_once.is_empty() {
             return None;
         }
+        let next = self.after(ids);
+        self.moved = None;
         self.hidden.extend(undoable.iter().chain(&at_once));
         self.rebuild();
+        if let Some(id) = next {
+            self.select_only(id);
+        }
         Some(Act::Delete { undoable, at_once })
+    }
+
+    /// The job to select when `gone` leave the list and one of them is the selected one: the
+    /// next that stays, else the one before.
+    fn after(&self, gone: &[i32]) -> Option<i32> {
+        let holds = |id: &i32| self.selected.contains(id) || self.cursor == Some(*id);
+        if !gone.iter().any(holds) {
+            return None;
+        }
+        let ids: Vec<i32> = self.live().map(|j| j.id).collect();
+        let last = ids.iter().rposition(|id| gone.contains(id))?;
+        let stays = |id: &&i32| !gone.contains(id);
+        let below = ids[last + 1..].iter().find(stays);
+        below
+            .or_else(|| ids[..last].iter().rev().find(stays))
+            .copied()
+    }
+
+    fn select_only(&mut self, id: i32) {
+        self.selected = BTreeSet::from([id]);
+        self.anchor = Some(id);
+        self.cursor = Some(id);
     }
 
     /// What the toast says while Undo is on offer.
     pub fn notice(&self) -> Option<Notice> {
         match self.deleted.as_slice() {
-            [] => None,
+            [] => self.moved.as_ref().map(|m| Notice::Moved {
+                title: m.title.clone(),
+                count: m.ids.len(),
+                to: m.to.clone(),
+            }),
             [one] if one.printing => Some(Notice::Stopped(one.title.clone())),
             [one] => Some(Notice::Deleted(one.title.clone())),
             several => Some(Notice::Several(several.len())),
@@ -449,6 +564,13 @@ impl Model {
     }
 
     pub fn undo(&mut self) -> Option<Act> {
+        if let Some(moved) = self.moved.take() {
+            self.returning = moved.ids.iter().copied().collect();
+            return Some(Act::MoveTo {
+                ids: moved.ids,
+                to: moved.from,
+            });
+        }
         let ids: Vec<i32> = self.deleted.iter().map(|d| d.id).collect();
         self.take_back(ids)
     }
@@ -468,11 +590,22 @@ impl Model {
             self.hidden.remove(id);
         }
         self.rebuild();
+        // What came back is selected, where it is on screen.
+        let back: BTreeSet<i32> = self
+            .live()
+            .map(|j| j.id)
+            .filter(|id| ids.contains(id))
+            .collect();
+        if let Some(&first) = back.first() {
+            self.select_only(first);
+            self.selected = back;
+        }
         Some(Act::Undo(ids))
     }
 
     /// Undo is off the offer: the jobs are canceled for good.
     pub fn commit(&mut self) -> Option<Act> {
+        self.moved = None;
         if self.deleted.is_empty() {
             return None;
         }
@@ -562,7 +695,9 @@ pub fn progress(status: JobStatus, pages_done: u32, total: Option<u32>) -> Optio
     let total = total.filter(|t| *t > 0);
     match status {
         JobStatus::StartsOver => Some(0.0),
-        JobStatus::Printing { .. } | JobStatus::Trouble(_) if pages_done == 0 => Some(0.0),
+        // In trouble before the first page there is nothing a bar could show.
+        JobStatus::Trouble(_) if pages_done == 0 => None,
+        JobStatus::Printing { .. } if pages_done == 0 => total.map(|_| 0.0),
         JobStatus::Printing { .. } | JobStatus::Trouble(_) => total
             .filter(|&total| pages_done <= total)
             .map(|total| pages_done as f32 / total as f32),
@@ -589,7 +724,6 @@ pub fn how_far(
 pub(crate) mod tests {
     use super::*;
     use print_queue_core::Operations;
-    use print_queue_core::words::Trouble;
 
     pub fn printer(name: &str, operations: &[u16]) -> Printer {
         Printer {
@@ -650,39 +784,51 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_first_look_is_at_the_printer_that_is_printing() {
-        let mut m = Model::default();
-        let mut snapshot = Snapshot {
-            printers: ["cellar", "attic", "den"].map(|n| printer(n, ALL)).to_vec(),
-            jobs: vec![
-                job(1, "cellar", JobState::Pending),
-                job(2, "den", JobState::Processing),
-            ],
-        };
-        m.update(snapshot.clone());
-        assert_eq!(m.printer().unwrap().name, "den");
-        let titles: Vec<&str> = m.printers.iter().map(|p| &*p.title).collect();
-        assert_eq!(titles, ["attic", "cellar", "den"]);
-        // It stays there when another printer takes over.
-        snapshot.jobs = vec![job(1, "cellar", JobState::Processing)];
-        m.update(snapshot.clone());
-        assert_eq!(m.printer().unwrap().name, "den");
-        let mut m = Model::default();
-        snapshot.jobs = vec![job(1, "cellar", JobState::Pending)];
-        m.update(snapshot);
-        assert_eq!(m.printer().unwrap().name, "cellar");
+    fn a_deleted_job_leaves_the_list_until_undone() {
+        let mut m = model(ALL);
+        m.click(3, false, false);
+        assert_eq!(deletes(m.delete(&[3])), (vec![3], vec![]));
+        assert_eq!((shown(&m), m.selection()), (vec![1, 4], vec![4]));
+        assert_eq!(m.notice(), Some(Notice::Deleted("3.pdf".into())));
+        assert!(matches!(m.undo(), Some(Act::Undo(ids)) if ids == [3]));
+        assert_eq!((shown(&m), m.selection()), (vec![1, 3, 4], vec![3]));
+        assert_eq!(m.notice(), None);
+        assert!(m.undo().is_none());
     }
 
     #[test]
-    fn a_deleted_job_leaves_the_list_until_undone() {
-        let mut m = model(ALL);
-        assert_eq!(deletes(m.delete(&[3])), (vec![3], vec![]));
-        assert_eq!(shown(&m), [1, 4]);
-        assert_eq!(m.notice(), Some(Notice::Deleted("3.pdf".into())));
-        assert!(matches!(m.undo(), Some(Act::Undo(ids)) if ids == [3]));
-        assert_eq!(shown(&m), [1, 3, 4]);
+    fn a_job_sent_to_another_printer_can_be_taken_back() {
+        let mut m = model(&[0x08, 0x0C, 0x400D]);
+        let den = m.others()[0].0;
+        m.delete(&[4]);
+        m.click(3, false, false);
+        let acts = m.move_to(&[3], den);
+        // The deletion on offer is final first.
+        assert!(matches!(
+            &acts[..],
+            [Act::Commit, Act::MoveTo { ids, to }] if ids == &[3] && to == "den"
+        ));
+        assert_eq!(
+            m.notice(),
+            Some(Notice::Moved {
+                title: Some("3.pdf".into()),
+                count: 1,
+                to: "den".into()
+            })
+        );
+        assert!(matches!(
+            m.undo(),
+            Some(Act::MoveTo { ids, to }) if ids == [3] && to == "attic"
+        ));
+        assert_eq!(m.notice(), None);
+        m.move_to(&[3], den);
+        m.refused();
         assert_eq!(m.notice(), None);
         assert!(m.undo().is_none());
+        // Not to the printer it is on, and not where the server cannot move.
+        assert!(m.move_to(&[3], 1 - den).is_empty());
+        let mut m = model(&[0x08]);
+        assert!(m.move_to(&[3], den).is_empty());
     }
 
     #[test]
@@ -716,18 +862,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_job_that_has_left_is_named_by_its_own_printer() {
-        let mut m = model(ALL);
-        m.printers.iter_mut().for_each(|p| {
-            if p.name == "den" {
-                p.reasons = vec!["cups-missing-filter-warning".into()];
-            }
-        });
-        assert_eq!(m.ending(2), JobStatus::CannotPrint);
-        assert_eq!(m.ending(3), JobStatus::Waiting);
-    }
-
-    #[test]
     fn without_hold_a_job_goes_at_once_and_without_cancel_not_at_all() {
         let mut m = model(&[0x08]);
         assert_eq!(deletes(m.delete(&[3])), (vec![], vec![3]));
@@ -744,13 +878,6 @@ pub(crate) mod tests {
         m.not_deleted(&[4]);
         assert_eq!(shown(&m), [1, 4]);
         assert_eq!(m.notice(), Some(Notice::Deleted("3.pdf".into())));
-    }
-
-    #[test]
-    fn a_lost_server_leaves_nothing_on_screen() {
-        let mut m = model(ALL);
-        m.lost();
-        assert_eq!((m.link, m.rows.len(), m.printer()), (Link::Lost, 0, None));
     }
 
     fn update(m: &mut Model, jobs: Vec<Job>) {
@@ -881,33 +1008,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_finished_tab_lists_the_printers_finished_jobs() {
-        let mut m = model(ALL);
-        assert!(!m.wants_finished());
-        m.set_finished(vec![
-            job(9, "attic", JobState::Completed),
-            job(8, "den", JobState::Completed),
-            job(7, "attic", JobState::Aborted),
-        ]);
-        assert_eq!(shown(&m), [1, 3, 4]);
-        m.click(3, false, false);
-        m.show(Tab::Finished);
-        assert!(m.wants_finished());
-        assert_eq!((shown(&m), m.selection()), (vec![9, 7], vec![]));
-        // Newly finished jobs go to the end while the pointer is over the list.
-        m.keep_places(true);
-        m.set_finished(vec![
-            job(10, "attic", JobState::Completed),
-            job(9, "attic", JobState::Completed),
-        ]);
-        assert_eq!((shown(&m), gone(&m)), (vec![9, 7, 10], vec![7]));
-        m.keep_places(false);
-        assert_eq!(shown(&m), [10, 9]);
-        m.show(Tab::Queue);
-        assert_eq!(shown(&m), [1, 3, 4]);
-    }
-
-    #[test]
     fn a_deleted_job_printed_again_is_shown_again() {
         let mut m = model(ALL);
         m.delete(&[3]);
@@ -915,16 +1015,6 @@ pub(crate) mod tests {
         assert!(matches!(m.print_again(3), Act::PrintAgain(3)));
         let jobs = vec![job(3, "attic", JobState::Pending)];
         update(&mut m, jobs);
-        assert_eq!(shown(&m), [3]);
-    }
-
-    #[test]
-    fn a_job_gone_from_the_server_is_no_longer_hidden() {
-        let mut m = model(ALL);
-        m.delete(&[3]);
-        m.commit();
-        update(&mut m, vec![job(4, "attic", JobState::Held)]);
-        update(&mut m, vec![job(3, "attic", JobState::Pending)]);
         assert_eq!(shown(&m), [3]);
     }
 
@@ -941,32 +1031,5 @@ pub(crate) mod tests {
         assert!(press("studio", 400));
         assert!(!press("studio", 2000));
         assert!(press("studio", 3500));
-    }
-
-    #[test]
-    fn when_a_bar_shows() {
-        let printing = |n| JobStatus::Printing { pages_done: n };
-        assert_eq!(progress(printing(5), 5, Some(20)), Some(0.25));
-        assert_eq!(progress(printing(20), 20, Some(20)), Some(1.0));
-        assert_eq!(progress(printing(21), 21, Some(20)), None);
-        assert_eq!(progress(printing(5), 5, None), None);
-        assert_eq!(progress(printing(5), 5, Some(0)), None);
-        // On a printer that gives no count.
-        assert_eq!(progress(printing(0), 0, Some(20)), Some(0.0));
-        assert_eq!(progress(printing(0), 0, None), Some(0.0));
-        let two_copies = Job {
-            state: JobState::Processing,
-            copies: 2,
-            pages_done: 3,
-            ..Default::default()
-        };
-        assert_eq!(
-            how_far(&two_copies, None, Some(4)),
-            (printing(3), 3, Some(8))
-        );
-        assert_eq!(progress(JobStatus::StartsOver, 3, Some(4)), Some(0.0));
-        let jam = JobStatus::Trouble(Trouble::PaperJam);
-        assert_eq!(progress(jam, 1, Some(4)), Some(0.25));
-        assert_eq!(progress(JobStatus::Waiting, 0, Some(4)), None);
     }
 }

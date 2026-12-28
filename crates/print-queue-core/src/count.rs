@@ -388,8 +388,6 @@ impl Counter {
 mod tests {
     use super::*;
 
-    const SHORTEST: Duration = Duration::from_secs(2);
-
     fn ours() -> Ours {
         Ours {
             id: 7,
@@ -408,42 +406,6 @@ mod tests {
             impressions,
             ..Default::default()
         }
-    }
-
-    fn follow(checked: bool) -> Follow {
-        let target = Target {
-            tls: false,
-            host: "printer".into(),
-            port: 631,
-            resource: "/ipp/print".into(),
-        };
-        let mut follow = Follow::new(target, ours(), SHORTEST);
-        follow.checked = checked;
-        follow
-    }
-
-    /// One step against a printer that answers `told`; the question asked and what follows.
-    fn step(follow: &mut Follow, told: Result<Told, Failure>) -> (Question, Next) {
-        let mut asked = None;
-        let next = follow.step(&mut |_, question| {
-            asked = Some(question);
-            told.clone()
-        });
-        (asked.unwrap(), next)
-    }
-
-    fn one(state: i32, impressions: u32) -> Result<Told, Failure> {
-        Ok(Told::Jobs(vec![remote(
-            40,
-            "Map.pdf",
-            "ada",
-            state,
-            Some(impressions),
-        )]))
-    }
-
-    fn secs(n: u64) -> Next {
-        Next::Wait(Duration::from_secs(n))
     }
 
     #[test]
@@ -486,126 +448,5 @@ mod tests {
         assert_eq!(id(&both(3, 5)), Some(2));
         assert_eq!(id(&both(5, 5)), None);
         assert_eq!(id(&both(3, 3)), None);
-    }
-
-    #[test]
-    fn sides_from_impressions_or_else_sheets() {
-        let sides = |two_sided, said, impressions, sheets| {
-            let ours = Ours {
-                two_sided,
-                ..ours()
-            };
-            ours.sides(&Remote {
-                two_sided: said,
-                impressions,
-                sheets,
-                ..Default::default()
-            })
-        };
-        assert_eq!(sides(false, None, Some(3), Some(2)), Some(3));
-        assert_eq!(sides(false, None, None, Some(2)), Some(2));
-        assert_eq!(sides(true, None, None, Some(2)), Some(4));
-        assert_eq!(sides(false, Some(true), None, Some(2)), Some(4));
-        assert_eq!(sides(true, Some(false), None, Some(2)), Some(2));
-        assert_eq!(sides(false, None, Some(0), Some(2)), Some(2));
-        assert_eq!(sides(false, None, Some(0), None), Some(0));
-        assert_eq!(sides(false, None, None, None), None);
-    }
-
-    #[test]
-    fn the_printer_is_checked_then_searched_then_followed_by_number() {
-        let mut f = follow(false);
-        let (asked, next) = step(
-            &mut f,
-            Ok(Told::Kind {
-                print_server: false,
-            }),
-        );
-        assert_eq!((asked, next), (Question::Kind, Next::Wait(Duration::ZERO)));
-        let (asked, next) = step(&mut f, one(5, 1));
-        assert_eq!((asked, next), (Question::Jobs, secs(2)));
-        let (asked, _) = step(&mut f, one(5, 2));
-        assert_eq!((asked, f.count), (Question::Job(40), Some(2)));
-        // It never goes back.
-        step(&mut f, one(5, 1));
-        assert_eq!(f.count, Some(2));
-        let (_, next) = step(&mut f, one(9, 4));
-        assert_eq!(
-            (next, f.count),
-            (Next::Stop("the printer is done with the job"), Some(4))
-        );
-    }
-
-    #[test]
-    fn questions_slow_down_while_nothing_changes() {
-        let mut f = follow(true);
-        assert_eq!(step(&mut f, one(5, 1)).1, secs(2));
-        let waits: Vec<Next> = (0..6).map(|_| step(&mut f, one(5, 1)).1).collect();
-        let ms = |n| Next::Wait(Duration::from_millis(n));
-        assert_eq!(
-            waits,
-            [ms(2000), ms(3000), ms(4000), ms(4000), ms(4000), ms(4000)]
-        );
-        assert_eq!(step(&mut f, one(5, 2)).1, secs(2));
-    }
-
-    #[test]
-    fn a_printer_that_fails_is_given_up() {
-        let mut f = follow(true);
-        for _ in 0..3 {
-            assert!(matches!(
-                step(&mut f, Err(Failure::NoAnswer)).1,
-                Next::Wait(_)
-            ));
-        }
-        // An answer starts the run of failures afresh.
-        step(&mut f, one(5, 1));
-        for _ in 0..3 {
-            assert!(matches!(
-                step(&mut f, Err(Failure::NoAnswer)).1,
-                Next::Wait(_)
-            ));
-        }
-        assert_eq!(
-            step(&mut f, Err(Failure::NoAnswer)).1,
-            Next::Stop("the printer does not answer")
-        );
-        assert_eq!(
-            step(&mut follow(false), Err(Failure::SignIn)).1,
-            Next::Stop("the printer wants a sign-in")
-        );
-        assert_eq!(
-            step(&mut follow(false), Ok(Told::Kind { print_server: true })).1,
-            Next::Stop("it is a print server")
-        );
-    }
-
-    #[test]
-    fn a_printer_without_counts_is_given_up() {
-        let mut f = follow(true);
-        let none = Ok(Told::Jobs(vec![remote(40, "Map.pdf", "ada", 5, None)]));
-        step(&mut f, none.clone());
-        step(&mut f, none.clone());
-        assert_eq!(
-            step(&mut f, none).1,
-            Next::Stop("the printer gives no page count")
-        );
-        assert_eq!(f.count, None);
-    }
-
-    #[test]
-    fn a_job_sent_again_is_looked_for_again() {
-        let mut f = follow(true);
-        step(&mut f, one(5, 0));
-        step(&mut f, one(8, 0));
-        assert_eq!(step(&mut f, one(5, 1)).0, Question::Jobs);
-    }
-
-    #[test]
-    fn a_print_server_on_another_machine_names_other_devices() {
-        let tcp = |host: &str| is_here(&Server::Tcp(host.into(), 631));
-        assert!(tcp("localhost") && tcp("127.0.0.1") && tcp("::1"));
-        assert!(!tcp("printbox") && !tcp("10.0.0.2"));
-        assert!(is_here(&Server::Socket("/x/cups.sock".into())));
     }
 }

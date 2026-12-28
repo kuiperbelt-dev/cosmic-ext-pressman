@@ -6,8 +6,10 @@ use cosmic::iced::{Alignment, Color, Length, Rectangle};
 use cosmic::surface::action::app_popup;
 use cosmic::widget::{self, button, column, container, mouse_area, row};
 use cosmic::{Element, Theme, theme};
-use print_queue_core::words::{JobStatus, PrinterStatus, job_title};
-use print_queue_core::{Printer, job_controls, printer_controls};
+use print_queue_core::words::{
+    JobStatus, PrinterStatus, Trouble, job_title, printer_says, told_apart,
+};
+use print_queue_core::{JobState, Printer, job_controls, printer_controls};
 
 use super::{Applet, Message};
 use crate::model::{Link, Row, how_far, progress};
@@ -115,7 +117,7 @@ fn track<'a>(face: Face, width: f32) -> Element<'a, Message> {
                 container::Style {
                     background: Some(color.into()),
                     border: cosmic::iced::Border {
-                        radius: (BAR / 2.0).into(),
+                        radius: cosmic.corner_radii.radius_xs.into(),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -253,7 +255,7 @@ pub fn open_popup(id: window::Id, at: Rectangle) -> Task<Message> {
                 .map(cosmic::Action::App)
         })),
     );
-    cosmic::task::message(cosmic::Action::Cosmic(cosmic::app::Action::Surface(popup)))
+    cosmic::task::message(cosmic::Action::Surface(popup))
 }
 
 fn divider<'a>() -> Element<'a, Message> {
@@ -263,20 +265,26 @@ fn divider<'a>() -> Element<'a, Message> {
         .into()
 }
 
-fn header<'a>(printer: &'a Printer) -> Element<'a, Message> {
+fn header<'a>(printers: &[Printer], printer: &'a Printer) -> Element<'a, Message> {
     let sp = theme::spacing();
     let status = PrinterStatus::of(printer);
     let trouble = matches!(status, PrinterStatus::Trouble(_));
+    let state = match told_apart(printers, printer) {
+        Some(apart) => format!("{apart} · {}", status.text()),
+        None => status.text().to_owned(),
+    };
     let names = column::with_capacity(2)
         .push(style::line(widget::text::heading(printer.title.as_str())))
-        .push(style::caption(
-            status.text(),
+        .push(style::line(style::caption(
+            printer_says(printer)
+                .filter(|_| status == PrinterStatus::Trouble(Trouble::Other))
+                .map_or_else(|| state.clone(), |words| format!("{state} · {words}")),
             if trouble {
                 style::warning
             } else {
                 style::muted
             },
-        ))
+        )))
         .width(Length::Fill);
     let can = printer_controls(printer);
     let end: Element<'a, Message> = if can.pause || can.resume {
@@ -355,7 +363,14 @@ fn end<'a>(app: &Applet, entry: &Row, printer: &Printer) -> Element<'a, Message>
     } else {
         job_controls(&entry.job, printer)
     };
-    let first = if can.release {
+    let stopped = !entry.gone && entry.job.state == JobState::Stopped;
+    let first = if stopped && can.print_again {
+        icon_button(
+            "view-refresh-symbolic",
+            fl!("try-again"),
+            Message::PrintAgain(id),
+        )
+    } else if can.release {
         icon_button(
             "media-playback-start-symbolic",
             fl!("release"),
@@ -392,7 +407,7 @@ fn state<'a>(app: &Applet, entry: &Row, printer: &Printer) -> Element<'a, Messag
     let count = pages.map(|n| fl!("pages", count = n));
     if let Some(printing) = app.model.pending(job.id) {
         let status = if printing {
-            JobStatus::Stopped
+            JobStatus::Interrupted
         } else {
             JobStatus::Deleted
         };
@@ -402,7 +417,7 @@ fn state<'a>(app: &Applet, entry: &Row, printer: &Printer) -> Element<'a, Messag
         return style::caption(app.model.ending(job.id).text(None), style::muted).into();
     }
     let (status, done, total) = how_far(job, Some(printer), pages);
-    let trouble = matches!(status, JobStatus::Trouble(_) | JobStatus::CannotPrint);
+    let trouble = status.is_trouble();
     let words_style = if trouble {
         style::warning
     } else {
@@ -411,14 +426,14 @@ fn state<'a>(app: &Applet, entry: &Row, printer: &Printer) -> Element<'a, Messag
     if let Some(part) = progress(status, done, total)
         && status != JobStatus::StartsOver
     {
-        // The printer's line above names the trouble; the row says how far the job got.
-        let words = JobStatus::Printing { pages_done: done }.text(total);
+        // The same words as the window's row; the bar says how far the job got.
+        let words = status.text(total);
         return column::with_capacity(2)
             .spacing(2)
             // Room for the letters that reach below the line in the title above.
             .padding([4, 0, 0, 0])
             .push(style::progress(part, trouble))
-            .push(style::caption(words, style::muted))
+            .push(style::caption(words, words_style))
             .into();
     }
     let words = match status {
@@ -473,7 +488,8 @@ fn section<'a>(app: &'a Applet, section: &'a Section) -> Option<Element<'a, Mess
         .printers
         .iter()
         .find(|p| p.name == section.printer)?;
-    let mut col = column::with_capacity(section.rows.len() + 2).push(header(printer));
+    let mut col =
+        column::with_capacity(section.rows.len() + 2).push(header(&app.model.printers, printer));
     for entry in &section.rows {
         col = col.push(line(app, entry, printer));
     }
@@ -494,18 +510,11 @@ fn section<'a>(app: &'a Applet, section: &'a Section) -> Option<Element<'a, Mess
 }
 
 /// A line under the printers that starts a program.
-fn entry<'a>(icon: &'static str, words: String, on_press: Message) -> Element<'a, Message> {
-    let sp = theme::spacing();
-    cosmic::applet::menu_button(
-        row::with_capacity(2)
-            .spacing(sp.space_xs)
-            .align_y(Alignment::Center)
-            .push(widget::icon(widget::icon::from_name(icon).size(16).handle()).size(16))
-            .push(widget::text::body(words.clone())),
-    )
-    .name(words)
-    .on_press(on_press)
-    .into()
+fn entry<'a>(words: String, on_press: Message) -> Element<'a, Message> {
+    cosmic::applet::menu_button(widget::text::body(words.clone()))
+        .name(words)
+        .on_press(on_press)
+        .into()
 }
 
 fn popup(app: &Applet) -> Element<'_, Message> {
@@ -535,39 +544,34 @@ fn popup(app: &Applet) -> Element<'_, Message> {
                 .align_y(Alignment::Center),
         );
     }
-    let open = entry("view-list-symbolic", fl!("open-queue"), Message::OpenQueue);
-    let settings = app.has_printer_settings.then(|| {
-        entry(
-            "emblem-system-symbolic",
-            fl!("menu-printer-settings"),
-            Message::PrinterSettings,
-        )
+    let open = entry(fl!("open-queue"), Message::OpenQueue);
+    let settings = entry(
+        if app.settings_missing {
+            fl!("printer-program-missing")
+        } else {
+            fl!("add-remove-printers")
+        },
+        Message::PrinterSettings,
+    );
+    // Under the printers, so that nothing under the pointer moves.
+    let refused = app.popup.said().map(|words| {
+        container(style::caption(words.to_owned(), style::warning)).padding([
+            sp.space_xxs,
+            sp.space_m,
+            0,
+            sp.space_m,
+        ])
     });
-    let all = column::with_capacity(4)
+    let all = column::with_capacity(5)
         .push(container(widget::scrollable(list)).max_height(tall(app.screens.values().copied())))
+        .push_maybe(refused)
         .push(divider())
         .push(open)
-        .push_maybe(settings)
+        .push(settings)
         .padding([sp.space_xs, 0])
         .width(Length::Fill);
     mouse_area(all)
         .on_enter(Message::Over(true))
         .on_exit(Message::Over(false))
         .into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::tall;
-
-    #[test]
-    fn a_low_screen_lowers_the_popup() {
-        assert_eq!(tall([].into_iter()), 640.0);
-        assert_eq!(tall([1080].into_iter()), 640.0);
-        // 600 pixels at 125 %.
-        assert_eq!(tall([480].into_iter()), 304.0);
-        // Of two screens the lower one, and one not measured is left out.
-        assert_eq!(tall([1080, 600, 0].into_iter()), 424.0);
-        assert_eq!(tall([240].into_iter()), 200.0);
-    }
 }

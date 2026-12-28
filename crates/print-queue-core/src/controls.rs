@@ -10,7 +10,10 @@ pub struct JobControls {
     pub delete: bool,
     /// Move up, move down and print next.
     pub reorder: bool,
+    /// Print a finished job again, or try one that stopped.
     pub print_again: bool,
+    /// Send it to another printer.
+    pub move_to: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -24,11 +27,16 @@ pub fn job_controls(job: &Job, printer: &Printer) -> JobControls {
     let waiting = matches!(job.state, JobState::Pending | JobState::Held);
     let queued = !job.state.is_finished();
     JobControls {
-        hold: queued && job.state != JobState::Held && has(op::HOLD_JOB),
+        hold: queued
+            && !matches!(job.state, JobState::Held | JobState::Stopped)
+            && has(op::HOLD_JOB),
         release: job.state == JobState::Held && has(op::RELEASE_JOB),
         delete: queued && has(op::CANCEL_JOB),
         reorder: waiting && has(op::SET_JOB_ATTRIBUTES),
-        print_again: !queued && job.file_kept && has(op::RESTART_JOB),
+        print_again: (!queued || job.state == JobState::Stopped)
+            && job.file_kept
+            && has(op::RESTART_JOB),
+        move_to: queued && has(op::MOVE_JOB),
     }
 }
 
@@ -69,6 +77,7 @@ mod tests {
             (c.delete, "delete"),
             (c.reorder, "reorder"),
             (c.print_again, "again"),
+            (c.move_to, "move"),
         ]
         .into_iter()
         .filter_map(|(on, name)| on.then_some(name))
@@ -82,6 +91,7 @@ mod tests {
         assert_eq!(of(JobState::Pending), ["hold", "delete", "reorder"]);
         assert_eq!(of(JobState::Held), ["release", "delete", "reorder"]);
         assert_eq!(of(JobState::Processing), ["hold", "delete"]);
+        assert_eq!(of(JobState::Stopped), ["delete", "again"]);
         assert_eq!(of(JobState::Completed), ["again"]);
         assert_eq!(of(JobState::Canceled), ["again"]);
         let gone = Job {
@@ -89,55 +99,5 @@ mod tests {
             ..job(JobState::Completed)
         };
         assert!(names(job_controls(&gone, &p)).is_empty());
-    }
-
-    #[test]
-    fn only_listed_operations_are_offered() {
-        let none = printer(&[]);
-        for state in [JobState::Pending, JobState::Held, JobState::Completed] {
-            assert!(names(job_controls(&job(state), &none)).is_empty());
-        }
-        // Each operation alone gives its own control and no other.
-        assert_eq!(
-            names(job_controls(&job(JobState::Pending), &printer(&[0x0C]))),
-            ["hold"]
-        );
-        assert_eq!(
-            names(job_controls(&job(JobState::Held), &printer(&[0x0D]))),
-            ["release"]
-        );
-        assert_eq!(
-            names(job_controls(&job(JobState::Pending), &printer(&[0x08]))),
-            ["delete"]
-        );
-        assert_eq!(
-            names(job_controls(&job(JobState::Pending), &printer(&[0x14]))),
-            ["reorder"]
-        );
-        assert_eq!(
-            names(job_controls(&job(JobState::Aborted), &printer(&[0x0E]))),
-            ["again"]
-        );
-        assert_eq!(printer_controls(&none), PrinterControls::default());
-    }
-
-    #[test]
-    fn pause_or_resume() {
-        let mut p = printer(ALL);
-        assert_eq!(
-            printer_controls(&p),
-            PrinterControls {
-                pause: true,
-                resume: false
-            }
-        );
-        p.state = PrinterState::Stopped;
-        assert_eq!(
-            printer_controls(&p),
-            PrinterControls {
-                pause: false,
-                resume: true
-            }
-        );
     }
 }

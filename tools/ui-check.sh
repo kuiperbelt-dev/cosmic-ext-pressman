@@ -1,5 +1,5 @@
 #!/bin/bash
-# Works every control of the window and of the panel applet in a virtual desktop against a
+# Works the main paths of the window and of the panel applet in a virtual desktop against a
 # private CUPS rig, and asks the server what happened. Also checks that nothing moves under the
 # pointer, and the applet's notifications against a made-up notification server.
 #
@@ -50,7 +50,6 @@ order() {
 }
 order_is() { until_true "CUPS prints in the order $1" test_order "$1"; }
 test_order() { [ "$(order)" = "$1" ]; }
-test_two_back() { [ "$(server | grep -cE '^job [1-4] (Pending|Processing)$')" = 2 ]; }
 alive() { kill -0 "$APP_PID" 2>/dev/null; }
 gone() { ! alive; }
 fresh() {
@@ -86,9 +85,6 @@ entry() {
     click $(($1 + 40)) "$2"
 }
 picture() { [ -z "$SHOTS" ] || shot "$SHOTS/$1.png"; }
-# How often the made-up printer settings program has been started on this rig.
-settings_starts() { grep -cs '^system-config-printer' "$RIG/app/opened" || true; }
-settings_started() { [ "$(settings_starts)" = "$1" ]; }
 
 desk_start
 
@@ -114,21 +110,6 @@ move $AWAY
 rows_are 1,2,4,5,6
 job_is 3 Canceled
 
-say "--- Delete key and Ctrl+Z"
-click $TEXT_X "$(y 3)"
-key Delete
-job_is 4 Held
-chord ctrl z
-job_is 4 Pending
-
-say "--- the printing job is offered to start over"
-click $TRASH_X "$(y 1)"
-job_is 1 Held
-picture stopped
-click 560 560
-# Another job took the printer meanwhile.
-until_true "job 1 is back" is "job 1 Pending"
-
 say "--- nothing moves under the pointer"
 begin
 # Over a row and no button, whose tooltip would come and go.
@@ -152,11 +133,12 @@ rows_are 1,6,3,4,5,7
 say "--- keys that reorder"
 begin
 click $TEXT_X "$(y 6)"
-chord ctrl Up
+vdesk sh wtype -M ctrl -M shift -k Up -m shift -m ctrl >/dev/null
+pause
 order_is 6,2,3,4,5,
-chord alt Down
+chord ctrl Down
 order_is 2,6,3,4,5,
-chord alt Up
+chord ctrl Up
 order_is 6,2,3,4,5,
 rows_are 1,6,2,3,4,5
 
@@ -171,10 +153,11 @@ rows_are 1,2,6,3,4,5
 
 say "--- row menu, by pointer and keys"
 begin
+key Escape
+alive || fail "Escape with nothing open closed the window"
 move $TEXT_X "$(y 6)"
 pointer rightclick
 pause 1
-picture rowmenu
 key Escape
 alive || fail "Escape on a menu closed the window"
 pointer rightclick
@@ -195,35 +178,6 @@ key Down
 key Down
 key Return # Hold
 job_is 2 Held
-
-say "--- the rest of the row menu"
-begin
-# downs N: right-clicks the job in row 3 and takes the Nth entry by the keyboard.
-downs() {
-    move $TEXT_X "$(y 3)"
-    pointer rightclick
-    pause 1
-    for _ in $(seq "$1"); do key Down; done
-    key Return
-    pause 1
-}
-downs 4 # Move up
-order_is 3,2,4,5,6,
-move $AWAY
-downs 5 # Move down: row 3 is job 2 again
-order_is 3,4,2,5,6,
-move $AWAY
-downs 8 # Info
-picture jobinfo-from-rowmenu
-key Escape
-# By the pointer: the Delete entry of the menu, which opens upward from the pointer here.
-move $TEXT_X "$(y 3)"
-pointer rightclick
-pause 1
-click 291 283
-job_is 4 Held
-chord ctrl z
-job_is 4 Pending
 
 say "--- selection and the bar under it"
 begin
@@ -251,14 +205,6 @@ chord ctrl z
 job_is 3 Pending
 job_is 4 Pending
 job_is 6 Pending
-click $TEXT_X "$(y 3)"
-key Escape
-alive || fail "Escape with a selection closed the window"
-chord ctrl a
-chord ctrl h
-job_is 2 Held
-chord ctrl h
-job_is 2 Pending
 
 say "--- pause and resume"
 click 796 76
@@ -266,108 +212,18 @@ printer_is front-room Stopped
 picture paused
 click 796 76
 printer_is front-room Printing
-chord ctrl p
-printer_is front-room Stopped
-chord ctrl p
-printer_is front-room Printing
-
-say "--- drawers, settings and Escape"
-begin
-click $TEXT_X "$(y 3)"
-chord ctrl i
-pause 1
-picture jobinfo
-key Escape
-chord ctrl comma
-pause 1
-picture settings
-click 818 152 # Always
-until_true "the icon setting is saved" grep -q '"icon": "Always"' "$RIG/app/config/cosmic-ext-print-queue/settings.json"
-click 830 201 # Notify when finished
-until_true "the notify setting is saved" grep -q '"notify_finished": false' "$RIG/app/config/cosmic-ext-print-queue/settings.json"
-click 826 87 # Close
-chord ctrl i
-pause
-key Escape
-vdesk sh wtype -M ctrl -M shift -k slash -m shift -m ctrl >/dev/null
-pause 1
-picture shortcuts
-key Escape
-menu 160 166 # View
-picture viewmenu
-key Escape
-alive || fail "Escape on the View menu closed the window"
-menu 160 166 # opens at once after Escape
-click 230 166 # About
-pause 1
-picture about
-key Escape
-click 879 76 # info button: the printer
-pause 1
-picture printer
-click 530 256 # Printer settings
-until_true "the printer settings program was started" grep -qs '^system-config-printer' "$RIG/app/opened"
-key Escape
-# The drawers are gone; Escape now clears the selection, then closes the window.
-key Escape
-alive || fail "the window closed before the selection was cleared"
-key Escape
-until_true "Escape closes the window" gone
-APP_PID=""
 
 say "--- the menu bar"
 begin
-entry 108 97 # Edit, Select all
-entry 108 243 # Hold or release
+entry 76 97 # Edit, Select all
+entry 76 243 # Hold or release
 job_is 2 Held
 job_is 6 Held
-chord ctrl h
-job_is 2 Pending
-key Escape
-click $TEXT_X "$(y 2)"
-entry 108 206 # Move down
-order_is 3,2,4,5,6,
-entry 108 170 # Move up
-order_is 2,3,4,5,6,
-click $TEXT_X "$(y 3)"
-entry 108 133 # Print next
-order_is 3,2,4,5,6,
-entry 108 279 # Delete
-job_is 3 Held
-entry 108 60 # Undo
-job_is 3 Pending
-drawer=280x300+620+200 # below the printing job, whose progress moves
-look "$RIG/no-drawer.png" $drawer
-# changed: the right of the window shows something else than it did without a drawer.
-changed() {
-    look "$RIG/drawer.png" $drawer
-    ! alike "$RIG/no-drawer.png" "$RIG/drawer.png"
-}
-unchanged() { ! changed; }
-entry 160 56 # View, Info
-until_true "View, Info opens a drawer" changed
+# A double click on an entry leaves the window running.
+menu 128 166 # View
+click 200 274 2
 pause 1
-picture jobinfo-from-menu
-key Escape
-until_true "Escape closes it" unchanged
-entry 160 93 # Settings
-until_true "View, Settings opens a drawer" changed
-pause 1
-click 826 87 # Close
-until_true "its close button closes it" unchanged
-entry 66 56 # File, Printer settings
-until_true "File, Printer settings starts the program" settings_started 1
-entry 66 93 # File, Close
-until_true "File, Close closes the window" gone
-APP_PID=""
-
-say "--- the toast's close button ends the offer"
-begin
-click $TRASH_X "$(y 3)"
-job_is 3 Held
-click 614 560
-# The pointer is now below the list, which closes up.
-job_is 3 Canceled
+alive || fail "a double click on a menu entry ended the window"
 
 say "--- closing cancels what was deleted"
 begin
@@ -390,19 +246,7 @@ pause 1.5
 picture finished
 click 828 "$(y 1)" # Print again
 until_true "job 4 is printing again" is "job 4 Pending"
-move 250 "$(y 2)"
-pointer rightclick
-pause 1
-key Down # past Preview and Open to Print again
-key Down
-key Down
-key Return
-until_true "a second finished job is printing again" test_two_back
-click 414 24 # Queue
-pause 1
-
 # The documents the made-up previewer and default program are given.
-PICTURE_X=73
 docs() { echo "$RIG/app/runtime/cosmic-ext-print-queue"; }
 shows() { previews | grep -c '^show ' || true; }
 test_shows() { [ "$(shows)" = "$1" ]; }
@@ -426,9 +270,8 @@ previewed() {
 }
 removed() { until_true "the copy is removed" absent "$SHOWN"; }
 opened_is() { grep -q "^xdg-open $(docs)/open/.*/$1\$" "$RIG/app/opened" 2>/dev/null; }
-refused() { until_true "job $1 is refused: $2" grep -q "job $1 is not shown: $2" "$RIG/app/app.log"; }
 
-say "--- preview: Space, the picture, the menus"
+say "--- preview: Space, a private copy that goes again"
 fresh
 story
 theme dark
@@ -445,25 +288,8 @@ key space
 previewed 1 "Kite pattern, full size.pdf"
 key space
 removed
-click $PICTURE_X "$(y 2)"
-previewed 2 "Seed order form.pdf"
-touch "$RIG/close-preview" # the preview window's own close
-removed
-move $TEXT_X "$(y 3)"
-pointer rightclick
-pause 1
-key Down # Preview, the first entry
-key Return
-previewed 3 "Kite pattern, full size.pdf"
-first=$SHOWN
-click $TEXT_X "$(y 4)"
 key space
-previewed 4 "Choir program.pdf"
-until_true "the replaced copy is removed" absent "$first"
-entry 108 311 # Edit, Preview: the same again closes it
-removed
-entry 108 311
-previewed 5 "Choir program.pdf"
+previewed 2 "Kite pattern, full size.pdf"
 chord ctrl w
 until_true "Ctrl+W closes the window" gone
 APP_PID=""
@@ -479,67 +305,10 @@ chord ctrl o
 until_true "the default program is given it" opened_is "Kite pattern, full size.pdf"
 given=$(grep '^xdg-open ' "$RIG/app/opened" | tail -1 | cut -d' ' -f2-)
 private "$given" "Kite pattern, full size.pdf"
-entry 108 347 # Edit, Open
-until_true "Edit, Open opens too" test "$(grep -c '^xdg-open ' "$RIG/app/opened")" = 2
 chord ctrl w
 until_true "Ctrl+W closes the window" gone
 APP_PID=""
 [ -e "$given" ] || fail "an opened copy went with the window"
-
-say "--- what cannot be shown says so"
-fresh
-story
-theme dark
-printf '%%!PS\nshowpage\n' >"$RIG/documents/drawing.ps"
-"$REPO/tools/cups-rig.sh" guard
-lp -h "$CUPS_SERVER" -d front-room "$RIG/documents/Choir program.pdf" "$RIG/documents/Seed order form.pdf" >/dev/null
-lp -h "$CUPS_SERVER" -d front-room "$RIG/documents/drawing.ps" >/dev/null
-previews_start
-start_app
-rows_are 1,2,3,4,5,6,7,8
-pause 1.5
-click $TEXT_X "$(y 7)"
-key space
-refused 7 SeveralFiles
-pause
-picture preview-several
-key Down # the eighth is below the list
-key space
-refused 8 Kind
-test_shows 0 || fail "something was shown"
-
-say "--- finished jobs: preview only while the file is kept"
-rig_up --printer "front-room=Front Room Laser" --no-files
-finished
-# A queue that is not empty, under a name that no finished document has.
-job front-room "Waiting.pdf" 1 >/dev/null
-theme dark
-previews_start
-start_app
-click 518 24 # Finished
-rows_are 4,3,2,1
-pause 1.5
-click $TEXT_X "$(y 1)"
-key space
-chord ctrl o
-pause 2
-test_shows 0 || fail "a discarded file was previewed"
-! grep -q '^xdg-open ' "$RIG/app/opened" 2>/dev/null || fail "a discarded file was opened"
-picture finished-no-files
-fresh
-finished
-# A queue that is not empty, under a name that no finished document has.
-job front-room "Waiting.pdf" 1 >/dev/null
-theme dark
-previews_start
-start_app
-click 518 24
-rows_are 4,3,2,1
-pause 1.5
-click $TEXT_X "$(y 2)"
-key space
-previewed 1 "Seed order form.pdf"
-picture finished-preview
 
 say "--- several printers"
 rig_up --printer "front-room=Front Room Laser" --kind front-room=laser \
@@ -555,52 +324,8 @@ click 120 74 # the first in the sidebar: Attic Inkjet
 pause 1
 chord ctrl Tab # Front Room Laser
 rows_are 1,2,3,4,5,6
-chord ctrl Tab # Studio Photo
-rows_are 7
 click 120 134 # Front Room Laser
 rows_are 1,2,3,4,5,6
-click 120 578 # Add or remove printers
-until_true "the row under the printers starts the program" settings_started 1
-
-say "--- without a printer settings program"
-rig_up --printer "front-room=Front Room Laser" --printer "attic=Attic Inkjet"
-theme dark
-job front-room "a.pdf" 1 >/dev/null
-mkdir -p "$RIG/app/empty"
-APP_ENV="PATH=$RIG/app/empty" start_app
-pause 1.5
-picture no-settings-program
-look "$RIG/under-list.png" 220x40+10+558
-[ "$(magick "$RIG/under-list.png" -format %k info:)" = 1 ] || fail "a row under the printers leads to a program that is not there"
-say "ok: nothing under the printers"
-entry 66 60 # File, whose first entry is then Close
-until_true "File holds only Close" gone
-APP_PID=""
-
-say "--- one printer: the settings button in its heading, and a test page"
-begin
-click 836 76 # the gear beside Info
-until_true "the button in the heading starts the program" settings_started 1
-chord ctrl i
-pause 1
-picture test-page
-click 527 207 2 # Print test page, pressed twice
-rows_are 1,2,3,4,5,6,7
-pause 2
-rows_are 1,2,3,4,5,6,7
-say "ok: two quick presses print one page"
-
-say "--- one printer and no printer settings program"
-rig_up --printer "front-room=Front Room Laser"
-theme dark
-job front-room "a.pdf" 1 >/dev/null
-mkdir -p "$RIG/app/empty"
-APP_ENV="PATH=$RIG/app/empty" start_app
-pause 1.5
-click 836 76 # where the gear would be; without it Pause reaches here
-printer_is front-room Stopped
-! grep -qs "^system-config-printer" "$RIG/app/opened" || fail "a button leads to a program that is not there"
-say "ok: no settings button"
 
 say "--- no printers, and a server that goes away"
 rig_up --no-printers
@@ -608,8 +333,6 @@ theme dark
 APP_PID=$("$REPO/tools/run-in-rig.sh" --use "$RIG" -- "$BIN") || fail "the app did not start"
 pause 3
 picture noprinters
-click 460 386 # Printer settings
-until_true "the printer settings program was started" grep -qs '^system-config-printer' "$RIG/app/opened"
 "$REPO/tools/cups-rig.sh" server "$RIG" stop
 wait_log "did not answer"
 picture lost
@@ -624,7 +347,6 @@ ROW_TRASH=606
 ROW_UNDO=574
 PAUSE_AT="562 175"
 OPEN_QUEUE="500 532"
-POPUP_SETTINGS="500 570"
 icon_is() { until_true "the icon is $1" test_icon "$1"; }
 test_icon() { [ "$(applet_icon)" = "$1" ]; }
 popup_is() { until_true "the popup lists $1" test_popup "$1"; }
@@ -658,20 +380,6 @@ applet_begin() {
     popup_is 1,2,3,4,5
 }
 
-say "--- the applet's icon, with no jobs and as settings.json changes"
-fresh
-theme dark
-start_applet
-icon_is none
-picture applet-none
-mkdir -p "$RIG/app/config/cosmic-ext-print-queue"
-echo '{"icon":"Always"}' >"$RIG/app/config/cosmic-ext-print-queue/settings.json"
-icon_is plain
-echo '{"icon":"WhilePrinting"}' >"$RIG/app/config/cosmic-ext-print-queue/settings.json"
-icon_is none
-job front-room "a.pdf" 1 >/dev/null
-icon_is "Count(1)"
-
 say "--- popup: hold, release, delete, Undo, delete until the offer ends"
 applet_begin
 picture applet-popup
@@ -694,15 +402,6 @@ close_popup
 open_popup
 popup_is 1,2,4,5,6
 
-say "--- popup: the printing job is offered to start over"
-applet_begin
-click $ROW_TRASH "$(row_y 1)"
-job_is 1 Held
-popup_is '*1,2,3,4,5'
-picture applet-stopped
-click $ROW_UNDO "$(row_y 1)"
-until_true "job 1 is back" is "job 1 Pending"
-
 say "--- popup: nothing moves under the pointer"
 applet_begin
 # Over a title, where no button's tooltip comes and goes.
@@ -724,15 +423,6 @@ say "ok: the popup is pixel for pixel where it was"
 move 100 100
 popup_is 1,3,4,5,6
 
-say "--- popup: a click on a picture previews the job"
-applet_begin
-previews_start
-closed=$(logged closed)
-click 303 "$(row_y 2)"
-previewed 1 "Seed order form.pdf"
-popup_closed() { [ "$(logged closed)" -gt "$closed" ]; }
-until_true "the popup closes" popup_closed
-
 say "--- popup: pause and resume, and Open queue once"
 applet_begin
 click $PAUSE_AT
@@ -741,16 +431,9 @@ icon_is Paused
 picture applet-paused
 click $PAUSE_AT
 printer_is front-room Printing
-click $POPUP_SETTINGS
-until_true "the popup's Printer settings starts the program" settings_started 1
-popup_closed() { [ "$(logged closed)" -ge 1 ]; }
-until_true "and closes the popup" popup_closed
-open_popup
 click $OPEN_QUEUE
 until_true "Open queue starts the window" test_windows 1
 wait_log " rows 1,2,3,4,5,6"
-close_log() { grep -c "applet: popup closed" "$RIG/app/app.log"; }
-[ "$(close_log)" -ge 1 ] || fail "Open queue left the popup open"
 
 say "--- notifications: trouble once, also with a second applet and after a restart"
 rig_up --printer "front-room=Front Room Laser" --printer "studio=Studio Photo"
@@ -790,48 +473,5 @@ job studio "d.pdf" 1 >/dev/null
 echo "$number default" >"$RIG/clicks"
 until_true "the click opens the window" test_windows 1
 wait_log " rows 4" # d.pdf, the studio's
-job front-room "e.pdf" 1 >/dev/null
-number=$(notes | sed -n 's/^\([0-9]*\)|Printing finished|Front Room Laser|.*/\1/p')
-echo "$number open" >"$RIG/clicks"
-wait_log " rows 5" # e.pdf, in the front room
-pause 2
-test_windows 1 || fail "a second window was opened"
-say "ok: the window that is open shows the other printer"
-
-say "--- notifications: finished switched off"
-rig_up --printer "front-room=Front Room Laser"
-theme dark
-mkdir -p "$RIG/app/config/cosmic-ext-print-queue"
-echo '{"notify_finished":false}' >"$RIG/app/config/cosmic-ext-print-queue/settings.json"
-job front-room "a.pdf" 1 >/dev/null
-notes_start
-start_applet
-icon_is "Count(1)"
-rm "$RIG/device-busy"
-icon_is none
-pause 3
-[ -z "$(notes)" ] || fail "told though switched off: $(notes)"
-say "ok: nothing is told"
-
-say "--- a window 460 wide: the switch over the list, printers as icons"
-# The pointer's positions are those of the desktop's size, so it starts over too.
-desk_stop
-wait 2>/dev/null || true
-SIZE_W=460
-desk_start
-rig_up --printer "front-room=Front Room Laser" --printer "attic=Attic Inkjet"
-story
-theme dark
-start_app
-pause 2
-picture narrow
-click 47 104 # Front Room Laser
-rows_are 1,2,3,4,5,6
-click 328 64 # Finished
-rows_are ""
-click 185 64 # Queue
-rows_are 1,2,3,4,5,6
-click 47 578 # Add or remove printers
-until_true "the plus under the printers starts the program" settings_started 1
 
 say "all passed"

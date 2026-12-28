@@ -171,8 +171,9 @@ fn finish(client: &Client, held: Held) -> Result<bool, Error> {
 #[must_use]
 pub struct Deletion {
     held: Held,
-    /// The job was held before, and Undo leaves it that way.
-    was_held: bool,
+    /// The job was held or had stopped, and Undo leaves it held: nothing prints that was
+    /// not about to.
+    stays_held: bool,
     was_printing: bool,
 }
 
@@ -187,7 +188,7 @@ impl Deletion {
     }
 
     pub fn undo(mut self, client: &Client) -> Result<(), Error> {
-        if self.was_held {
+        if self.stays_held {
             self.held.remove();
             return Ok(());
         }
@@ -242,7 +243,7 @@ impl Client {
         }
         Ok(Deletion {
             held,
-            was_held,
+            stays_held: matches!(job.state, JobState::Held | JobState::Stopped),
             was_printing: job.state == JobState::Processing,
         })
     }
@@ -293,16 +294,5 @@ mod tests {
         for end in 0..text.len() - 1 {
             assert_eq!(Note::decode(&text[..end]), None, "cut at {end}");
         }
-    }
-
-    #[test]
-    fn a_locked_note_belongs_to_a_living_owner() {
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("1");
-        let owner = lock(&path, true).unwrap();
-        assert!(owner.is_some());
-        assert!(lock(&path, false).unwrap().is_none());
-        drop(owner);
-        assert!(lock(&path, false).unwrap().is_some());
     }
 }

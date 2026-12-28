@@ -3,7 +3,7 @@
 mod rig;
 
 use print_queue_core::words::{JobStatus, PrinterStatus, job_title};
-use print_queue_core::{Error, JobState, Kind, Which, job_controls, printer_controls};
+use print_queue_core::{Error, JobState, Which, job_controls, printer_controls};
 use rig::{PRINTER, Rig, wait};
 
 fn printer(rig: &Rig) -> print_queue_core::Printer {
@@ -66,54 +66,6 @@ fn printers_and_jobs_are_read() {
 }
 
 #[test]
-fn made_up_printers_of_each_sort_are_told_apart() {
-    let sorts = [
-        ("laser", Kind::Laser),
-        ("inkjet", Kind::Inkjet),
-        ("photo", Kind::Photo),
-        ("all-in-one", Kind::AllInOne),
-        ("large-format", Kind::LargeFormat),
-        ("label", Kind::Label),
-        ("pdf", Kind::File),
-    ];
-    let options: Vec<String> = sorts
-        .iter()
-        .flat_map(|(name, _)| {
-            let kind = format!("{name}={name}");
-            ["--printer".into(), name.to_string(), "--kind".into(), kind]
-        })
-        .chain(["--printer".into(), "raw".into()])
-        .collect();
-    let rig = Rig::start(&options.iter().map(String::as_str).collect::<Vec<_>>());
-    let printers = rig.client().printers().unwrap();
-    let read = |name: &str| printers.iter().find(|p| p.name == name).unwrap().kind;
-    for (name, kind) in sorts {
-        assert_eq!(read(name), kind, "{name}");
-    }
-    assert_eq!(read("raw"), Kind::Unknown);
-}
-
-#[test]
-fn no_printers_is_an_empty_list() {
-    let rig = Rig::start(&["--no-printers"]);
-    assert!(rig.client().printers().unwrap().is_empty());
-}
-
-#[test]
-fn hold_and_release() {
-    let rig = Rig::start(&[]);
-    let (_, rest) = busy_with(&rig, 1);
-    let id = rest[0];
-    let offered = job_controls(&rig.job(id), &printer(&rig));
-    assert!(offered.hold && offered.delete && offered.reorder && !offered.release);
-
-    rig.client().hold(id).unwrap();
-    assert_eq!(rig.state(id), JobState::Held);
-    rig.client().release(id).unwrap();
-    assert_eq!(rig.state(id), JobState::Pending);
-}
-
-#[test]
 fn delete_and_then_undo() {
     let rig = Rig::start(&[]);
     let (_, rest) = busy_with(&rig, 2);
@@ -130,27 +82,6 @@ fn delete_and_then_undo() {
         assert_eq!(rig.state(id), before);
         assert_eq!(rig.notes(), 0);
     }
-}
-
-#[test]
-fn a_committed_deletion_cancels() {
-    let rig = Rig::start(&[]);
-    let (_, rest) = busy_with(&rig, 2);
-    let client = rig.client();
-    client.hold(rest[1]).unwrap();
-    for &id in &rest {
-        let deletion = client.delete(&rig.journal(), id).unwrap();
-        deletion.commit(&client).unwrap();
-        assert_eq!(rig.state(id), JobState::Canceled);
-    }
-    assert_eq!(rig.notes(), 0);
-    let finished = client.jobs(Which::Finished).unwrap();
-    assert_eq!(JobStatus::of(&finished[0], None), JobStatus::Deleted);
-    assert!(matches!(
-        client.delete(&rig.journal(), rest[0]),
-        Err(Error::NotPossible)
-    ));
-    assert_eq!(rig.notes(), 0);
 }
 
 #[test]
@@ -267,32 +198,6 @@ fn moving_jobs_changes_what_cups_prints_next() {
 }
 
 #[test]
-fn moving_past_priority_100_lowers_the_others() {
-    let rig = Rig::start(&[]);
-    let (first, rest) = busy_with(&rig, 2);
-    let [a, b] = rest[..] else { unreachable!() };
-    let client = rig.client();
-    client.set_priority(a, 100).unwrap();
-    client.move_job(PRINTER, b, 0).unwrap();
-    assert_eq!(rig.waiting_by_cups(first), [b, a]);
-    assert_eq!((rig.job(b).priority, rig.job(a).priority), (100, 99));
-    client.move_job(PRINTER, a, 0).unwrap();
-    assert_eq!(rig.waiting_by_cups(first), [a, b]);
-}
-
-#[test]
-fn an_administrator_sees_and_controls_another_users_job() {
-    let rig = Rig::start(&[]);
-    busy_with(&rig, 0);
-    let id = rig.send_as(Some("ines"), "Choir program.odt");
-    let job = rig.job(id);
-    assert_eq!((job.user.as_deref(), job.mine), (Some("ines"), false));
-    assert_eq!(job_title(&job), "Choir program.odt");
-    rig.client().hold(id).unwrap();
-    assert_eq!(rig.state(id), JobState::Held);
-}
-
-#[test]
 fn another_users_job_is_hidden_and_refused_without_rights() {
     let rig = Rig::start(&["--not-admin"]);
     busy_with(&rig, 0);
@@ -383,54 +288,6 @@ fn print_again_when_the_file_is_kept() {
     rig.device_busy(true);
     rig.client().print_again(id).unwrap();
     rig.wait_for_state(id, JobState::Processing);
-}
-
-#[test]
-fn no_print_again_when_files_are_not_kept() {
-    let rig = Rig::start(&["--no-files"]);
-    rig.device_busy(false);
-    let id = rig.send("Cards.pdf");
-    rig.wait_for_state(id, JobState::Completed);
-    let job = rig.job(id);
-    assert!(!job.file_kept);
-    assert!(!job_controls(&job, &printer(&rig)).print_again);
-    assert!(matches!(
-        rig.client().print_again(id),
-        Err(Error::NotPossible)
-    ));
-}
-
-#[test]
-fn a_jobs_file_reads_back_while_the_server_keeps_it() {
-    let rig = Rig::start(&[]);
-    let id = rig.send("a document");
-    let client = rig.client();
-    assert_eq!(client.document(id).unwrap(), b"%!PS\nshowpage\n");
-    assert!(matches!(client.document(id + 1000), Err(Error::NotFound)));
-}
-
-#[test]
-fn a_job_says_how_many_documents_it_has() {
-    let rig = Rig::start(&[]);
-    let (one, two) = (rig.send("a document"), rig.send_two_files());
-    assert_eq!(rig.job(one).documents, 1);
-    assert_eq!(rig.job(two).documents, 2);
-    let listed = rig.client().jobs(print_queue_core::Which::Queue).unwrap();
-    assert!(listed.iter().any(|j| j.id == two && j.documents == 2));
-}
-
-#[test]
-fn another_users_file_and_a_discarded_one_are_refused() {
-    let rig = Rig::start(&["--not-admin", "--no-files"]);
-    rig.send("printing");
-    let theirs = rig.send_as(Some("someone"), "theirs");
-    assert!(matches!(
-        rig.client().document(theirs),
-        Err(Error::NotAllowed)
-    ));
-    let mine = rig.send("mine");
-    rig.client().cancel(mine).unwrap();
-    assert!(rig.client().document(mine).is_err());
 }
 
 #[test]

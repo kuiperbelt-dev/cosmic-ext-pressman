@@ -8,7 +8,7 @@ See what's printing and what's stuck, and pause it or get rid of it, right from 
 
 ![The queue window with three printers and six jobs](docs/images/queue.png)
 
-You see the first page of your own jobs, so you know which one is which. You can print a finished job again and get a notification when the printer jams.
+You see the first page of your own jobs, so you know which one is which. You can print a finished job again, send a waiting one to another printer, and get a notification when the printer jams.
 
 ## Install
 
@@ -43,8 +43,8 @@ Click the icon to pause or delete a job. **Open queue** opens the window, where 
 |---|---|
 | Space | Look at the document |
 | Delete | Delete the job. **Undo** is there for 8 seconds |
-| Alt+↑, Alt+↓ | Move the job |
-| Ctrl+↑ | Print it next |
+| Ctrl+↑, Ctrl+↓ | Move the job |
+| Ctrl+Shift+↑ | Print it next |
 
 ## Known limits
 

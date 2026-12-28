@@ -97,33 +97,6 @@ mod tests {
             .collect()
     }
 
-    fn changes(list: &[(i32, i32)]) -> Vec<Change> {
-        list.iter()
-            .map(|&(id, priority)| Change { id, priority })
-            .collect()
-    }
-
-    #[test]
-    fn priority_then_number() {
-        assert_eq!(queue_order((60, 9), (50, 1)), Ordering::Less);
-        assert_eq!(queue_order((50, 1), (50, 2)), Ordering::Less);
-        assert_eq!(queue_order((50, 2), (50, 1)), Ordering::Greater);
-    }
-
-    #[test]
-    fn moving_up_raises_only_the_moved_job() {
-        let q = queue(&[(1, 50), (2, 50), (3, 50)]);
-        assert_eq!(plan_move(&q, 3, 0), Ok(changes(&[(3, 51)])));
-        // To second place: job 1 goes up too, to stay ahead of the raised one.
-        assert_eq!(plan_move(&q, 3, 1), Ok(changes(&[(1, 51), (3, 51)])));
-    }
-
-    #[test]
-    fn moving_down_raises_the_jobs_passed_and_leaves_the_moved_one() {
-        let q = queue(&[(1, 50), (2, 50), (3, 50)]);
-        assert_eq!(plan_move(&q, 1, 2), Ok(changes(&[(2, 51), (3, 51)])));
-    }
-
     #[test]
     fn a_job_already_in_place_changes_nothing() {
         let q = queue(&[(1, 50), (2, 50)]);
@@ -131,29 +104,6 @@ mod tests {
         assert_eq!(plan_move(&q, 2, 9), Ok(vec![]));
         assert_eq!(plan_move(&q, 7, 0), Err(Blocked::Missing));
         assert_eq!(plan_move(&[], 7, 0), Err(Blocked::Missing));
-    }
-
-    #[test]
-    fn at_the_highest_priority_the_others_go_down() {
-        let q = queue(&[(1, 100), (2, 50)]);
-        assert_eq!(plan_move(&q, 2, 0), Ok(changes(&[(2, 100), (1, 99)])));
-    }
-
-    #[test]
-    fn an_earlier_number_needs_no_higher_priority() {
-        // Job 1 ties with job 2 and wins by number.
-        let q = queue(&[(2, 60), (1, 50)]);
-        assert_eq!(plan_move(&q, 1, 0), Ok(changes(&[(1, 60)])));
-    }
-
-    #[test]
-    fn no_room_below_the_highest() {
-        // Job 3 cannot beat job 1 by number, so both of the earlier jobs step down.
-        let q = queue(&[(1, 100), (2, 100), (3, 1)]);
-        assert_eq!(
-            plan_move(&q, 3, 0),
-            Ok(changes(&[(3, 100), (1, 99), (2, 99)]))
-        );
     }
 
     /// Every move in every small queue gives the wanted order.

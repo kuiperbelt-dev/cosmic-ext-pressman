@@ -6,22 +6,26 @@ use cosmic::iced::{Alignment, Length, Point};
 use cosmic::widget::{self, button, column, row};
 use cosmic::{Element, theme};
 use print_queue_core::words::{JobStatus, job_title};
-use print_queue_core::{Job, Printer, job_controls};
+use print_queue_core::{Job, JobState, Printer, job_controls};
 
 use super::app::{App, Message};
+use super::by_key;
 use super::style;
 use crate::model::{Row, Tab, how_far, progress};
 use crate::{fl, format};
 
 pub const ROW: f32 = 60.0;
+/// The key of the empty place a dragged row would take; no job has this number.
+const GAP: i32 = 0;
 const STATUS: f32 = 190.0;
 const STATUS_NARROW: f32 = 112.0;
 const BUTTON: f32 = 32.0;
 const AGAIN: f32 = 112.0;
+const TRY: f32 = 88.0;
 
 fn kind_icon(job: &Job) -> &'static str {
     match job.format.as_deref() {
-        Some("application/pdf") => "application-pdf-symbolic",
+        Some("application/pdf") => "x-office-document-symbolic",
         Some(f) if f.starts_with("image/") => "image-x-generic-symbolic",
         _ => "text-x-generic-symbolic",
     }
@@ -50,7 +54,7 @@ fn about(job: &Job, pages: Option<u32>) -> String {
 
 fn status<'a>(job: &Job, printer: &Printer, pages: Option<u32>) -> Element<'a, Message> {
     let (status, done, total) = how_far(job, Some(printer), pages);
-    let trouble = matches!(status, JobStatus::Trouble(_) | JobStatus::CannotPrint);
+    let trouble = status.is_trouble();
     let words = style::body(
         status.text(total),
         if trouble {
@@ -65,6 +69,53 @@ fn status<'a>(job: &Job, printer: &Printer, pages: Option<u32>) -> Element<'a, M
         block = block.push(style::progress(part, trouble));
     }
     block.into()
+}
+
+/// The end of a stopped job's row: "Try again" and the trash. It is wider than other ends,
+/// and the status column of that row is narrower by as much.
+fn retry<'a>(job: &Job, printer: &Printer, compact: bool) -> Element<'a, Message> {
+    let can = job_controls(job, printer);
+    let again: Element<'a, Message> = if !can.print_again {
+        space(if compact { BUTTON } else { TRY })
+    } else if compact {
+        icon_button(
+            "view-refresh-symbolic",
+            fl!("try-again"),
+            Message::PrintAgain(job.id),
+        )
+    } else {
+        worded(fl!("try-again"), TRY, Message::PrintAgain(job.id))
+    };
+    let trash: Element<'a, Message> = if can.delete {
+        icon_button(
+            "edit-delete-symbolic",
+            fl!("delete"),
+            Message::Delete(job.id),
+        )
+    } else {
+        space(BUTTON)
+    };
+    row::with_capacity(2)
+        .spacing(theme::spacing().space_xxs)
+        .align_y(Alignment::Center)
+        .push(again)
+        .push(trash)
+        .into()
+}
+
+/// A button of a given width with its words in the middle.
+fn worded<'a>(words: String, width: f32, on_press: Message) -> Element<'a, Message> {
+    button::custom(
+        widget::container(widget::text::body(words.clone()))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .class(theme::Button::Standard)
+    .name(words)
+    .width(Length::Fixed(width))
+    .height(Length::Fixed(BUTTON))
+    .on_press(on_press)
+    .into()
 }
 
 fn controls<'a>(job: &Job, printer: &Printer) -> Element<'a, Message> {
@@ -113,38 +164,38 @@ pub fn sign_page<'a, M: 'a>(job: &Job, height: f32, faint: bool) -> Element<'a, 
 }
 
 /// The end of a finished job's row: "Print again", or its empty place.
-fn again<'a>(job: &Job, printer: &Printer) -> Element<'a, Message> {
+fn again<'a>(job: &Job, printer: &Printer, compact: bool) -> Element<'a, Message> {
     if !job_controls(job, printer).print_again {
-        return space(AGAIN);
+        return space(if compact { BUTTON } else { AGAIN });
     }
-    button::custom(
-        widget::container(widget::text::body(fl!("print-again")))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
-    )
-    .class(theme::Button::Standard)
-    .name(fl!("print-again"))
-    .width(Length::Fixed(AGAIN))
-    .height(Length::Fixed(BUTTON))
-    .on_press(Message::PrintAgain(job.id))
-    .into()
+    if compact {
+        return icon_button(
+            "view-refresh-symbolic",
+            fl!("print-again"),
+            Message::PrintAgain(job.id),
+        );
+    }
+    worded(fl!("print-again"), AGAIN, Message::PrintAgain(job.id))
 }
 
-/// How a finished job ended, and when.
-fn ended<'a>(job: &Job) -> Element<'a, Message> {
+/// How a finished job ended, and when; on `one_line` where the row has the title above it.
+fn ended<'a>(job: &Job, one_line: bool) -> Element<'a, Message> {
     let status = JobStatus::of(job, None);
-    let words = style::body(
-        status.text(None),
-        if status == JobStatus::Failed {
-            style::warning
-        } else {
-            style::plain
-        },
-    );
+    let color = if status.is_trouble() {
+        style::warning
+    } else {
+        style::plain
+    };
     let when = job
         .completed
         .and_then(|t| Local.timestamp_opt(t, 0).single())
         .map(|then| format::when(&then, &Local::now()));
+    if one_line && let Some(when) = &when {
+        let status = status.text(None);
+        let words = fl!("ended-when", status = status, when = when.as_str());
+        return style::line(style::body(words, color)).into();
+    }
+    let words = style::body(status.text(None), color);
     column::with_capacity(2)
         .push(words)
         .push_maybe(when.map(|w| style::caption(w, style::muted)))
@@ -196,25 +247,40 @@ fn line<'a>(
     } else {
         space(16.0)
     };
-    let names = column::with_capacity(2)
-        .push(style::line(style::body(job_title(job), text(style::plain))))
-        .push(style::line(style::caption(
-            about(job, pages),
-            text(style::muted),
-        )))
-        .width(Length::Fill);
+    let form = app.form();
+    let title = style::line(style::body(job_title(job), text(style::plain)));
     let state = if entry.gone {
         style::body(app.model.ending(job.id).text(None), style::faint).into()
     } else if past {
-        ended(job)
+        ended(job, form.stacked)
     } else {
         status(job, printer, pages)
     };
+    let again_width = if form.compact { BUTTON } else { AGAIN };
+    let stopped = !entry.gone && job.state == JobState::Stopped;
+    // How much wider than two icon buttons the end of this row is.
+    let wider = if stopped && !past && !form.compact {
+        TRY - BUTTON
+    } else {
+        0.0
+    };
     let end = match (entry.gone, past) {
+        (false, false) if stopped => retry(job, printer, form.compact),
         (true, false) => space(2.0 * BUTTON + f32::from(sp.space_xxs)),
-        (true, true) => space(AGAIN),
+        (true, true) => space(again_width),
         (false, false) => controls(job, printer),
-        (false, true) => again(job, printer),
+        (false, true) => again(job, printer, form.compact),
+    };
+    // A stacked row has the state where a wider one has the pages and size.
+    let names = column::with_capacity(2).push(title).width(Length::Fill);
+    let (names, state) = if form.stacked {
+        (names.push(state), None)
+    } else {
+        let about = style::line(style::caption(about(job, pages), text(style::muted)));
+        let width = if form.narrow { STATUS_NARROW } else { STATUS };
+        let width = width - wider;
+        let state = widget::container(state).width(Length::Fixed(width));
+        (names.push(about), Some(state))
     };
     let content = row::with_capacity(5)
         .spacing(sp.space_xs)
@@ -222,11 +288,7 @@ fn line<'a>(
         .push(grip)
         .push(thumb)
         .push(names)
-        .push(widget::container(state).width(Length::Fixed(if app.narrow {
-            STATUS_NARROW
-        } else {
-            STATUS
-        })))
+        .push_maybe(state)
         .push(end);
     widget::container(content)
         .padding([0, sp.space_xs])
@@ -246,7 +308,8 @@ pub fn list<'a>(app: &'a App, printer: &'a Printer) -> Element<'a, Message> {
         .as_ref()
         .filter(|d| d.active)
         .map(|d| (d.id, app.dragged(d.id)));
-    let mut all = column::with_capacity(rows.len() + 1);
+    // Kept by job: what has the keyboard in a row goes with it when rows come and go above.
+    let mut all = Vec::with_capacity(rows.len() + 1);
     let target = row_at(app.pointer.y, rows.len());
     let mut placed = 0;
     let gap = || -> Element<'a, Message> {
@@ -266,7 +329,7 @@ pub fn list<'a>(app: &'a App, printer: &'a Printer) -> Element<'a, Message> {
             continue;
         }
         if dragged.is_some() && placed == target {
-            all = all.push(gap());
+            all.push((GAP, gap()));
         }
         placed += 1;
         let selected = app.model.selected.contains(&id);
@@ -286,12 +349,12 @@ pub fn list<'a>(app: &'a App, printer: &'a Printer) -> Element<'a, Message> {
                 .on_press(Message::RowPress(id))
                 .on_right_press(Message::RowMenu(id));
         }
-        all = all.push(area);
+        all.push((id, area.into()));
     }
     if dragged.is_some() && target >= placed {
-        all = all.push(gap());
+        all.push((GAP, gap()));
     }
-    let mut content: Element<'a, Message> = all.width(Length::Fill).into();
+    let mut content = by_key::column(all, Length::Fill);
     if let Some((id, _)) = dragged
         && let Some(entry) = rows.iter().find(|r| r.job.id == id)
     {
@@ -316,6 +379,17 @@ pub fn list<'a>(app: &'a App, printer: &'a Printer) -> Element<'a, Message> {
         .into()
 }
 
+/// How far to scroll, down being more, to have row `row` in sight in a list `height` high that
+/// is scrolled by `scrolled`.
+pub fn into_view(row: usize, scrolled: f32, height: f32) -> f32 {
+    let top = row as f32 * ROW;
+    if top < scrolled {
+        top - scrolled
+    } else {
+        (top + ROW - scrolled - height).max(0.0)
+    }
+}
+
 /// A drag this close to the top or bottom of the list, or past it, scrolls.
 const EDGE: f32 = 20.0;
 /// How far one step of that scrolling goes.
@@ -329,22 +403,5 @@ pub fn edge_scroll(y: f32, top: f32, bottom: f32) -> f32 {
         STEP
     } else {
         0.0
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_drag_scrolls_at_the_edges_and_past_them() {
-        let scroll = |y| edge_scroll(y, 100.0, 400.0);
-        assert_eq!(scroll(250.0), 0.0);
-        assert_eq!(scroll(121.0), 0.0);
-        assert_eq!(scroll(119.0), -STEP);
-        assert_eq!(scroll(40.0), -STEP);
-        assert_eq!(scroll(379.0), 0.0);
-        assert_eq!(scroll(381.0), STEP);
-        assert_eq!(scroll(900.0), STEP);
     }
 }

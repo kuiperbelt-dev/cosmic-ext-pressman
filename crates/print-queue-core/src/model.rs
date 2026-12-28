@@ -13,6 +13,8 @@ pub mod op {
     pub const PAUSE_PRINTER: u16 = 0x0010;
     pub const RESUME_PRINTER: u16 = 0x0011;
     pub const SET_JOB_ATTRIBUTES: u16 = 0x0014;
+    /// CUPS-Move-Job.
+    pub const MOVE_JOB: u16 = 0x400D;
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -80,6 +82,16 @@ pub struct Printer {
     pub paper: Option<String>,
     /// What sort of machine it is.
     pub kind: Kind,
+    /// What `printer-state-message` says, without the notes of a connection going well.
+    pub message: Option<String>,
+    /// The server's last attempt did not reach or find the printer.
+    pub unreachable: bool,
+    /// The server is connecting to the printer and has not said how that ended.
+    pub connecting: bool,
+    /// `printer-location`, where someone has filled it in.
+    pub location: Option<String>,
+    /// Where the server sends to: `device-uri` without any name or password in it.
+    pub address: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -115,6 +127,8 @@ pub struct Job {
     pub documents: u32,
     /// The server still has the file, so the job can be printed again.
     pub file_kept: bool,
+    /// What the server last noted about printing it (`job-printer-state-message`).
+    pub message: Option<String>,
 }
 
 impl Job {

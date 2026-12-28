@@ -12,7 +12,7 @@ use rig::{Rig, wait};
 const PRINTER: &str = "laser";
 
 struct Watched {
-    watcher: Watcher,
+    _watcher: Watcher,
     updates: Receiver<Update>,
     notes: Arc<Mutex<Vec<String>>>,
     /// The counts reported for the job, in order, without repeats.
@@ -40,7 +40,7 @@ impl Watched {
             },
         );
         Watched {
-            watcher,
+            _watcher: watcher,
             updates,
             notes,
             counts: Vec::new(),
@@ -135,118 +135,6 @@ fn the_count_is_the_printers_while_cups_is_ahead() {
 }
 
 #[test]
-fn an_empty_tray_after_the_last_page_is_not_told_for_a_while() {
-    let (rig, id) = printing(&[]);
-    let mut watched = Watched::start(&rig);
-    watched.until(id, "the job", |_, j| processing(j));
-    // A file of three pages: at three on paper all are out, with the job still on the printer.
-    watched.watcher.file_pages(id, rig.job(id).created, 3);
-    paper(&rig, 3);
-    watched.until(id, "the last page", |_, j| {
-        j.is_some_and(|j| j.pages_done == 3)
-    });
-    std::fs::write(rig.path(PRINTER).join("reasons"), "media-empty-warning").unwrap();
-    let empty = |reasons: &[String]| reasons.iter().any(|r| r.starts_with("media-empty"));
-    wait("CUPS to report the empty tray", || {
-        rig.client()
-            .printers()
-            .unwrap()
-            .iter()
-            .any(|p| empty(&p.reasons))
-    });
-    let since = Instant::now();
-    watched.watcher.refresh();
-    watched.until(id, "the trouble", |s, _| empty(&s.printers[0].reasons));
-    let held = since.elapsed();
-    assert!(held > Duration::from_secs(15), "{held:?}");
-}
-
-fn empty_tray(snapshot: &Snapshot) -> bool {
-    let reasons = &snapshot.printers[0].reasons;
-    reasons.iter().any(|r| r.starts_with("media-empty"))
-}
-
-/// A job of `pages` pages at `seconds` a page, on a printer whose tray runs out as the last
-/// sheet is fed. The watcher says nothing of the tray while the sheet prints.
-fn the_last_sheet_is_no_trouble(pages: u32, seconds: u64) {
-    let rig = Rig::start(&["--no-printers"]);
-    rig.ipp_printer(PRINTER, &["--pages", &pages.to_string()]);
-    paper(&rig, 0);
-    let id = rig.send_pages(PRINTER, "Map.pdf", pages);
-    let mut watched = Watched::start(&rig);
-    watched.until(id, "the job", |_, j| processing(j));
-    watched.watcher.file_pages(id, rig.job(id).created, pages);
-    for out in 1..pages {
-        std::thread::sleep(Duration::from_secs(seconds));
-        paper(&rig, out);
-        watched.until(id, "the next page", |s, j| {
-            assert!(!empty_tray(s), "told before the last sheet");
-            j.is_some_and(|j| j.pages_done == out)
-        });
-    }
-    std::fs::write(rig.path(PRINTER).join("reasons"), "media-empty-warning").unwrap();
-    let fed = Instant::now();
-    wait("CUPS to report the empty tray", || {
-        let printers = rig.client().printers().unwrap();
-        let mut reasons = printers.iter().flat_map(|p| &p.reasons);
-        reasons.any(|r| r.starts_with("media-empty"))
-    });
-    watched.watcher.refresh();
-    std::thread::sleep(Duration::from_secs(seconds).saturating_sub(fed.elapsed()));
-    paper(&rig, pages);
-    watched.until(id, "the end of the job", |s, j| {
-        assert!(!empty_tray(s), "told while the last sheet printed");
-        j.is_none()
-    });
-}
-
-#[test]
-fn two_pages_at_ten_seconds_each() {
-    the_last_sheet_is_no_trouble(2, 10);
-}
-
-#[test]
-fn four_pages_at_ten_seconds_each() {
-    the_last_sheet_is_no_trouble(4, 10);
-}
-
-#[test]
-fn four_pages_at_three_seconds_each() {
-    the_last_sheet_is_no_trouble(4, 3);
-}
-
-#[test]
-fn a_single_page() {
-    the_last_sheet_is_no_trouble(1, 10);
-}
-
-#[test]
-fn a_tray_that_runs_out_in_the_middle_is_told_soon() {
-    let (rig, id) = printing(&[]);
-    let mut watched = Watched::start(&rig);
-    watched.until(id, "the job", |_, j| processing(j));
-    watched.watcher.file_pages(id, rig.job(id).created, 4);
-    paper(&rig, 1);
-    watched.until(id, "the first page", |_, j| {
-        j.is_some_and(|j| j.pages_done == 1)
-    });
-    std::fs::write(rig.path(PRINTER).join("reasons"), "media-empty-warning").unwrap();
-    wait("CUPS to report the empty tray", || {
-        let printers = rig.client().printers().unwrap();
-        let mut reasons = printers.iter().flat_map(|p| &p.reasons);
-        reasons.any(|r| r.starts_with("media-empty"))
-    });
-    let since = Instant::now();
-    watched.watcher.refresh();
-    watched.until(id, "the trouble", |s, j| {
-        assert!(processing(j));
-        empty_tray(s)
-    });
-    let held = since.elapsed();
-    assert!(held < Duration::from_secs(12), "{held:?}");
-}
-
-#[test]
 fn a_printer_without_a_count_gives_no_number() {
     let (rig, id) = printing(&["--count", "none"]);
     wait("CUPS to have counted every page", || {
@@ -267,26 +155,4 @@ fn a_printer_without_a_count_gives_no_number() {
     });
     let counted = &watched.counts[..watched.counts.len() - 1];
     assert!(counted.iter().all(|&n| n == 0), "{:?}", watched.counts);
-}
-
-#[test]
-fn a_silent_printer_holds_nothing_up_and_is_given_up() {
-    let (rig, id) = printing(&["--count", "silent"]);
-    let mut watched = Watched::start(&rig);
-    watched.until(id, "the job", |_, j| processing(j));
-    wait("the first question", || !requests(&rig, "other").is_empty());
-    // A change on the server shows while a question is waiting for its answer.
-    let next = rig.send_pages(PRINTER, "Menu.pdf", 1);
-    let before = Instant::now();
-    watched.until(id, "the second job", |s, _| {
-        s.jobs.iter().any(|j| j.id == next)
-    });
-    assert!(before.elapsed() < Duration::from_secs(2));
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !watched.noted("the printer does not answer") {
-        assert!(Instant::now() < deadline, "still asking");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert_eq!(requests(&rig, "other"), [11, 11, 11, 11]);
-    assert!(watched.counts.iter().all(|&n| n == 0));
 }

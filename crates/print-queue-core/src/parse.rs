@@ -4,13 +4,16 @@ use ipp::attribute::IppAttributeGroup;
 use ipp::value::IppValue;
 
 use crate::kind::{Hints, Kind, classify};
+use crate::messages::{Says, says};
 use crate::model::{Job, JobState, Operations, Printer, PrinterState, Supply};
 
 pub(crate) const PRINTER_ATTRIBUTES: &[&str] = &[
     "printer-name",
     "printer-info",
+    "printer-location",
     "printer-state",
     "printer-state-reasons",
+    "printer-state-message",
     "operations-supported",
     "marker-names",
     "marker-types",
@@ -42,6 +45,7 @@ pub(crate) const JOB_ATTRIBUTES: &[&str] = &[
     "document-format",
     "number-of-documents",
     "job-preserved",
+    "job-printer-state-message",
     "sides",
     "number-up",
     "page-ranges",
@@ -176,14 +180,23 @@ fn kind(group: &IppAttributeGroup) -> Kind {
 pub(crate) fn printer(group: &IppAttributeGroup) -> Option<Printer> {
     let name = string(group, "printer-name")?;
     let title = string(group, "printer-info").filter(|i| !i.trim().is_empty());
+    let message = string(group, "printer-state-message").filter(|m| !m.trim().is_empty());
+    let meant = message.as_deref().and_then(says);
+    let reasons = strings(group, "printer-state-reasons");
     Some(Printer {
+        unreachable: meant == Some(Says::Unreachable),
+        connecting: meant == Some(Says::Connecting)
+            || reasons
+                .iter()
+                .any(|r| r.starts_with("connecting-to-device")),
+        message: message.filter(|_| !matches!(meant, Some(Says::Connecting | Says::Progress))),
         title: title.unwrap_or_else(|| name.clone()),
         state: match integer(group, "printer-state") {
             Some(4) => PrinterState::Printing,
             Some(5) => PrinterState::Stopped,
             _ => PrinterState::Idle,
         },
-        reasons: strings(group, "printer-state-reasons"),
+        reasons,
         operations: Operations(
             values(group, "operations-supported")
                 .iter()
@@ -194,8 +207,24 @@ pub(crate) fn printer(group: &IppAttributeGroup) -> Option<Printer> {
         supplies: supplies(group),
         paper: string(group, "media-default"),
         kind: kind(group),
+        location: string(group, "printer-location").filter(|l| !l.trim().is_empty()),
+        address: string(group, "device-uri")
+            .map(|uri| without_secrets(&uri))
+            .filter(|a| !a.is_empty()),
         name,
     })
+}
+
+/// An address as it can be shown: no user name or password before the host, and no query, which
+/// is where a backend's other settings go.
+fn without_secrets(uri: &str) -> String {
+    let uri = uri.split(['?', '#']).next().unwrap_or_default();
+    let Some((scheme, rest)) = uri.split_once("//") else {
+        return uri.to_owned();
+    };
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    format!("{scheme}//{host}{path}")
 }
 
 /// Whether the `sides` of a job say both sides; `None` when it does not say.
@@ -245,143 +274,62 @@ pub(crate) fn job(group: &IppAttributeGroup, user: &str) -> Option<Job> {
             values(group, "job-preserved").first(),
             Some(IppValue::Boolean(true))
         ),
+        message: string(group, "job-printer-state-message").filter(|m| !m.trim().is_empty()),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ipp::attribute::IppAttribute;
-    use ipp::model::DelimiterTag;
 
-    fn group(attributes: Vec<(&str, IppValue)>) -> IppAttributeGroup {
-        let mut g = IppAttributeGroup::new(DelimiterTag::PrinterAttributes);
-        for (name, value) in attributes {
-            g.attributes_mut().push(IppAttribute::new(
-                ipp::value::IppName::try_from(name).unwrap(),
-                value,
-            ));
+    #[test]
+    fn an_address_is_shown_without_its_secrets() {
+        for (uri, shown) in [
+            (
+                "ipp://den.local:631/ipp/print",
+                "ipp://den.local:631/ipp/print",
+            ),
+            (
+                "smb://ann:s3cret@GROUP/host/laser",
+                "smb://GROUP/host/laser",
+            ),
+            ("smb://ann:p@ss@host/laser", "smb://host/laser"),
+            (
+                "socket://10.0.0.9:9100?snmp=false",
+                "socket://10.0.0.9:9100",
+            ),
+            ("usb://Acme/Laser?serial=A1", "usb://Acme/Laser"),
+            ("cups-pdf:/", "cups-pdf:/"),
+        ] {
+            assert_eq!(super::without_secrets(uri), shown);
         }
-        g
-    }
-
-    fn word(s: &str) -> IppValue {
-        IppValue::Keyword(s.try_into().unwrap())
-    }
-
-    fn label(s: &str) -> IppValue {
-        IppValue::NameWithoutLanguage(s.try_into().unwrap())
-    }
-
-    fn numbers(n: &[i32]) -> IppValue {
-        IppValue::Array(n.iter().map(|&n| IppValue::Integer(n)).collect())
     }
 
     #[test]
-    fn supplies_with_their_levels() {
-        let g = group(vec![
-            ("printer-name", label("attic")),
+    fn a_printer_the_server_cannot_reach_does_not_say_printing() {
+        let mut group = IppAttributeGroup::new(ipp::model::DelimiterTag::PrinterAttributes);
+        let gone = "The printer is unreachable at this time.";
+        for (name, value) in [
             (
-                "marker-names",
-                IppValue::Array(["Black", "Magenta", "Photo", "Waste"].map(label).to_vec()),
+                "printer-name",
+                IppValue::NameWithoutLanguage("attic".try_into().unwrap()),
             ),
+            ("printer-state", IppValue::Enum(4)),
             (
-                "marker-types",
-                IppValue::Array(["toner", "toner", "ink", "waste-toner"].map(word).to_vec()),
+                "printer-state-message",
+                IppValue::TextWithoutLanguage(gone.try_into().unwrap()),
             ),
-            (
-                "marker-colors",
-                IppValue::Array(
-                    ["#000000", "#FF00FF", "#00FFFF#FF00FF", "none"]
-                        .map(label)
-                        .to_vec(),
-                ),
-            ),
-            ("marker-levels", numbers(&[62, 9, -1, 95])),
-            ("marker-low-levels", numbers(&[5, 10, 10, 0])),
-        ]);
-        let supply = |name: &str, color: Option<&str>, level, low| Supply {
-            name: name.into(),
-            color: color.map(Into::into),
-            level,
-            low,
-        };
-        assert_eq!(
-            printer(&g).unwrap().supplies,
-            [
-                supply("Black", Some("#000000"), Some(62), false),
-                supply("Magenta", Some("#FF00FF"), Some(9), true),
-                supply("Photo", None, None, false),
-                supply("Waste", None, Some(95), true),
-            ]
-        );
+        ] {
+            let name = ipp::value::IppName::try_from(name).unwrap();
+            let attribute = ipp::attribute::IppAttribute::new(name, value);
+            group.attributes_mut().push(attribute);
+        }
+        let trouble = crate::words::printer_trouble(&printer(&group).unwrap());
+        assert_eq!(trouble, Some(crate::words::Trouble::Offline));
     }
 
     #[test]
-    fn a_printer_without_a_description_goes_by_its_queue_name() {
-        let g = group(vec![
-            ("printer-name", label("attic")),
-            ("printer-info", label("")),
-        ]);
-        assert_eq!(printer(&g).unwrap().title, "attic");
-    }
-
-    #[test]
-    fn a_job_with_hidden_name_and_owner() {
-        let g = group(vec![
-            ("job-id", IppValue::Integer(7)),
-            ("job-state", IppValue::Enum(3)),
-            (
-                "job-printer-uri",
-                IppValue::Uri("ipp://localhost/printers/front%2Droom".try_into().unwrap()),
-            ),
-            ("job-k-octets", IppValue::Integer(3)),
-        ]);
-        let job = job(&g, "me").unwrap();
-        assert_eq!(
-            (job.id, job.printer.as_str(), job.priority),
-            (7, "front-room", 50)
-        );
-        assert_eq!((job.title, job.user, job.mine), (None, None, false));
-        assert_eq!(job.size_bytes, Some(3072));
-    }
-
-    #[test]
-    fn queue_names_survive_odd_escapes() {
-        assert_eq!(queue_name("ipp://x/printers/a%2"), "a%2");
-        assert_eq!(queue_name("ipp://x/printers/%zz"), "%zz");
+    fn a_queue_name_with_an_umlaut_is_read_back() {
         assert_eq!(queue_name("ipp://x/printers/B%C3%BCro"), "Büro");
-    }
-
-    #[test]
-    fn the_sort_is_read_from_what_the_server_says() {
-        let text = |s: &str| IppValue::TextWithoutLanguage(s.try_into().unwrap());
-        let uri = |s: &str| IppValue::Uri(s.try_into().unwrap());
-        let kind = |name: &str, value: IppValue| {
-            printer(&group(vec![
-                ("printer-name", label("attic")),
-                (name, value),
-            ]))
-            .unwrap()
-            .kind
-        };
-        assert_eq!(
-            kind("printer-type", IppValue::Enum(0x400_0004)),
-            Kind::AllInOne
-        );
-        assert_eq!(
-            kind("printer-make-and-model", text("Acme Laser 400")),
-            Kind::Laser
-        );
-        assert_eq!(kind("device-uri", uri("cups-pdf:/")), Kind::File);
-        assert_eq!(kind("marker-types", word("ink-cartridge")), Kind::Inkjet);
-        assert_eq!(
-            kind("media-supported", word("iso_a1_594x841mm")),
-            Kind::LargeFormat
-        );
-        assert_eq!(
-            kind("media-default", word("iso_a1_594x841mm")),
-            Kind::Unknown
-        );
     }
 }

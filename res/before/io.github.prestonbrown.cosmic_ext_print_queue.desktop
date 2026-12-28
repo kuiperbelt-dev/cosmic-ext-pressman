@@ -1,0 +1,10 @@
+# The window's entry under its ID up to version 0.1.1, for a dock pin that still names it.
+# Goes away with version 0.1.4.
+[Desktop Entry]
+Type=Application
+Name=Print Queue
+Exec=cosmic-ext-print-queue
+Icon=dev.kuiperbelt.PrintQueue
+Terminal=false
+NoDisplay=true
+StartupNotify=true

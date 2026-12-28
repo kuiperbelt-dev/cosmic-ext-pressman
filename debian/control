@@ -11,7 +11,7 @@ Build-Depends:
     pkg-config,
     rust-all,
 Standards-Version: 4.6.2
-Homepage: https://github.com/prestonbrown/cosmic-ext-print-queue
+Homepage: https://github.com/kuiperbelt-dev/cosmic-ext-print-queue
 Rules-Requires-Root: no
 
 Package: cosmic-ext-print-queue

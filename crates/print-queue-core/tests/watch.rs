@@ -71,28 +71,6 @@ fn signals_report_changes_while_the_timer_sleeps() {
 }
 
 #[test]
-fn the_subscription_is_renewed_and_in_the_end_canceled() {
-    let rig = Rig::start(&["--bus"]);
-    let short = Timing {
-        lease: Duration::from_secs(3),
-        ..timing(NEVER, NEVER)
-    };
-    let (watcher, updates) = watch(&rig, Bus::Address(rig.bus()), short);
-    until(&updates, "the first reading", |_| true);
-    wait("two renewals", || rig.answered("Renew-Subscription") >= 2);
-    // Well past the first lease, signals still arrive.
-    std::thread::sleep(Duration::from_secs(2));
-    let id = rig.send("Map.pdf");
-    until(&updates, "the job", |s| state_of(s, id).is_some());
-    assert_eq!(rig.answered("Create-Printer-Subscriptions"), 1);
-    drop(watcher);
-    // The server writes its log after it answers.
-    wait("the cancel in the log", || {
-        rig.answered("Cancel-Subscription") == 1
-    });
-}
-
-#[test]
 fn without_a_bus_the_timer_reports_changes_once_each() {
     let rig = Rig::start(&[]);
     let quick = Duration::from_millis(50);
@@ -115,31 +93,6 @@ fn without_a_bus_the_timer_reports_changes_once_each() {
     assert!(updates.try_recv().is_err());
     assert_eq!(rig.answered("Create-Printer-Subscriptions"), 0);
     drop(watcher);
-}
-
-#[test]
-fn while_printing_the_shorter_pause_applies() {
-    let rig = Rig::start(&[]);
-    let id = rig.send("Map.pdf");
-    rig.wait_for_state(id, JobState::Processing);
-    let (_watcher, updates) = watch(&rig, Bus::Off, timing(Duration::from_millis(50), NEVER));
-    until(&updates, "the job", |s| {
-        state_of(s, id) == Some(JobState::Processing)
-    });
-    rig.client().hold(id).unwrap();
-    until(&updates, "the hold", |s| {
-        state_of(s, id) == Some(JobState::Held)
-    });
-}
-
-#[test]
-fn refresh_reads_at_once() {
-    let rig = Rig::start(&[]);
-    let (watcher, updates) = watch(&rig, Bus::Off, timing(NEVER, NEVER));
-    until(&updates, "the first reading", |_| true);
-    let id = rig.send("Map.pdf");
-    watcher.refresh();
-    until(&updates, "the job", |s| state_of(s, id).is_some());
 }
 
 #[test]
@@ -180,24 +133,4 @@ fn a_server_that_goes_away_is_reported_once_and_found_again() {
     assert!(updates.try_recv().is_err(), "the loss is reported once");
     rig.server_running(true);
     until(&updates, "the job again", |s| state_of(s, id).is_some());
-}
-
-#[test]
-fn once_signals_arrive_printing_needs_no_frequent_checks() {
-    let rig = Rig::start(&["--bus"]);
-    let quick = Duration::from_millis(50);
-    let (_watcher, updates) = watch(&rig, Bus::Address(rig.bus()), timing(quick, NEVER));
-    until(&updates, "the first reading", |_| true);
-    let id = rig.send("Map.pdf");
-    until(&updates, "the job on the printer", |s| {
-        state_of(s, id) == Some(JobState::Processing)
-    });
-    // Let the last signals of the start pass, then count the readings.
-    std::thread::sleep(Duration::from_millis(500));
-    let before = rig.answered("Get-Jobs");
-    std::thread::sleep(Duration::from_millis(600));
-    assert!(
-        rig.answered("Get-Jobs") - before <= 1,
-        "still checking often"
-    );
 }

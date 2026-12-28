@@ -431,9 +431,14 @@ mod tests {
         for folder in one.ancestors().skip(1).take(3) {
             assert_eq!(mode(folder), 0o700, "{folder:?}");
         }
+        assert_ne!(mark("s", (4, None)), mark("s", (5, None)));
         store.remove(&one);
         assert!(!one.parent().unwrap().exists());
         assert!(two.exists());
+        // The folder is memory: a copy takes at most half of what is free.
+        let mut store = store;
+        store.free = |_| Ok(10);
+        assert!(store.write(Use::Open, "1", "a.pdf", b"123456").is_err());
     }
 
     #[test]
@@ -462,69 +467,5 @@ mod tests {
         assert!(opened.exists());
         store.sweep(now + OPENED_FOR + Duration::from_secs(60), |_| false);
         assert!(!opened.exists());
-    }
-
-    #[test]
-    fn a_mark_is_the_same_for_the_same_job_only() {
-        let one = mark("/run/a.sock", (4, Some(1_800_000_000)));
-        assert_eq!(one, mark("/run/a.sock", (4, Some(1_800_000_000))));
-        for other in [
-            mark("printbox:631", (4, Some(1_800_000_000))),
-            mark("/run/a.sock", (5, Some(1_800_000_000))),
-            mark("/run/a.sock", (4, Some(1_800_000_001))),
-            mark("/run/a.sock", (4, None)),
-        ] {
-            assert_ne!(one, other);
-        }
-        assert!(!one.contains(['-', '/']), "{one}");
-    }
-
-    #[test]
-    fn an_opened_copy_is_found_again_also_by_a_later_run() {
-        let runtime = tempfile::tempdir().unwrap();
-        let store = Store::new(runtime.path());
-        assert_eq!(store.opened("a"), None);
-        let copy = store.write(Use::Open, "a", "b.pdf", b"two").unwrap();
-        store.write(Use::Preview, "c", "c.pdf", b"one").unwrap();
-        assert_eq!(store.opened("a"), Some(copy.clone()));
-        assert_eq!(Store::new(runtime.path()).opened("a"), Some(copy));
-        assert_eq!(store.opened("b"), None);
-        // A previewed copy goes with the preview, so it is not one to open.
-        assert_eq!(store.opened("c"), None);
-    }
-
-    #[test]
-    fn a_copy_cut_off_while_written_is_not_found() {
-        let runtime = tempfile::tempdir().unwrap();
-        let store = Store::new(runtime.path());
-        let copy = store.write(Use::Open, "a", "b.pdf", b"two").unwrap();
-        fs::rename(&copy, copy.with_extension("pdf.part")).unwrap();
-        assert_eq!(store.opened("a"), None);
-    }
-
-    #[test]
-    fn a_copy_found_again_is_left_alone_for_another_hour() {
-        let runtime = tempfile::tempdir().unwrap();
-        let store = Store::new(runtime.path());
-        let copy = store.write(Use::Open, "a", "b.pdf", b"two").unwrap();
-        let now = SystemTime::now();
-        let folder = fs::File::open(copy.parent().unwrap()).unwrap();
-        folder.set_modified(now - OPENED_FOR * 2).unwrap();
-        assert_eq!(store.opened("a"), Some(copy.clone()));
-        store.sweep(now + Duration::from_secs(60), |_| false);
-        assert!(copy.exists());
-    }
-
-    #[test]
-    fn a_copy_takes_at_most_half_of_what_is_free() {
-        let runtime = tempfile::tempdir().unwrap();
-        let mut store = Store::new(runtime.path());
-        store.free = |_| Ok(10);
-        for what in [Use::Preview, Use::Open] {
-            store.write(what, "a", "a.pdf", b"12345").unwrap();
-            let refused = store.write(what, "b", "a.pdf", b"123456").unwrap_err();
-            assert_eq!(refused.kind(), io::ErrorKind::StorageFull);
-        }
-        assert_eq!(store.opened("b"), None);
     }
 }

@@ -49,7 +49,7 @@ fn main() {
         .size(cosmic::iced::Size::new(920.0, 600.0))
         .size_limits(
             cosmic::iced::Limits::NONE
-                .min_width(560.0)
+                .min_width(440.0)
                 .min_height(360.0),
         );
     if let Err(e) = cosmic::app::run_single_instance::<App>(settings, flags) {

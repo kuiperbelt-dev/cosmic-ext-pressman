@@ -1,5 +1,7 @@
 name := 'cosmic-ext-print-queue'
-export APPID := 'io.github.prestonbrown.cosmic_ext_print_queue'
+export APPID := 'dev.kuiperbelt.PrintQueue'
+# The ID up to version 0.1.1, kept for dock pins and panels. Goes away with version 0.1.4.
+old-id := 'io.github.prestonbrown.cosmic_ext_print_queue'
 
 rootdir := ''
 prefix := '/usr'
@@ -11,7 +13,7 @@ bin-src := cargo-target-dir / 'release' / name
 bin-dst := base-dir / 'bin' / name
 
 applet-name := 'cosmic-ext-print-queue-applet'
-applet-id := 'io.github.prestonbrown.cosmic_ext_print_queue_applet'
+applet-id := APPID + '.Applet'
 applet-src := cargo-target-dir / 'release' / applet-name
 applet-dst := base-dir / 'bin' / applet-name
 applet-desktop-src := 'res' / (applet-id + '.desktop')
@@ -32,6 +34,11 @@ icon-src := 'res' / (APPID + '.svg')
 icon-dst := base-dir / 'share' / 'icons' / 'hicolor' / 'scalable' / 'apps' / (APPID + '.svg')
 icon-symbolic-src := 'res' / (APPID + '-symbolic.svg')
 icon-symbolic-dst := base-dir / 'share' / 'icons' / 'hicolor' / 'symbolic' / 'apps' / (APPID + '-symbolic.svg')
+
+old-desktop-src := 'res' / 'before' / (old-id + '.desktop')
+old-desktop-dst := base-dir / 'share' / 'applications' / (old-id + '.desktop')
+old-applet-desktop-src := 'res' / 'before' / (old-id + '_applet.desktop')
+old-applet-desktop-dst := base-dir / 'share' / 'applications' / (old-id + '_applet.desktop')
 
 default: build-release
 
@@ -56,7 +63,7 @@ check:
     cargo fmt --check
     cargo clippy --workspace --all-targets
 
-# Works every control of the window in a virtual desktop against a private CUPS server.
+# Works the main paths of the window and the applet in a virtual desktop against a private CUPS server.
 ui-check *args:
     cargo build
     cargo build -p print-queue-core --example state
@@ -71,6 +78,8 @@ install:
     install -Dm0755 {{applet-src}} {{applet-dst}}
     install -Dm0644 {{applet-desktop-src}} {{applet-desktop-dst}}
     install -Dm0644 {{desktop-src}} {{desktop-dst}}
+    install -Dm0644 {{old-desktop-src}} {{old-desktop-dst}}
+    install -Dm0644 {{old-applet-desktop-src}} {{old-applet-desktop-dst}}
     install -Dm0644 {{metainfo-src}} {{metainfo-dst}}
     install -Dm0644 {{man-src}} {{man-dst}}
     install -Dm0644 {{applet-man-src}} {{applet-man-dst}}
@@ -78,7 +87,7 @@ install:
     install -Dm0644 {{icon-symbolic-src}} {{icon-symbolic-dst}}
 
 uninstall:
-    rm -f {{bin-dst}} {{applet-dst}} {{applet-desktop-dst}} {{desktop-dst}} {{metainfo-dst}} {{man-dst}} {{applet-man-dst}} {{icon-dst}} {{icon-symbolic-dst}}
+    rm -f {{bin-dst}} {{applet-dst}} {{applet-desktop-dst}} {{desktop-dst}} {{old-desktop-dst}} {{old-applet-desktop-dst}} {{metainfo-dst}} {{man-dst}} {{applet-man-dst}} {{icon-dst}} {{icon-symbolic-dst}}
 
 vendor:
     #!/usr/bin/env bash

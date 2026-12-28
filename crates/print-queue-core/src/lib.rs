@@ -9,6 +9,7 @@ mod count;
 mod delete;
 mod error;
 mod kind;
+mod messages;
 mod model;
 mod order;
 mod parse;

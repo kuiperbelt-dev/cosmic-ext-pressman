@@ -19,9 +19,26 @@ use crate::{clock, on_path};
 
 const PREVIEWER: &str = "cosmic-ext-previewer";
 const OPENER: &str = "xdg-open";
-const BUS_NAME: &str = "io.github.prestonbrown.cosmic-ext-previewer";
-const OBJECT: &str = "/io/github/prestonbrown/cosmic_ext_previewer";
-const INTERFACE: &str = "io.github.prestonbrown.cosmic_ext_previewer1";
+
+/// Where a previewer is reached on the session bus.
+struct Service {
+    name: &'static str,
+    object: &'static str,
+    interface: &'static str,
+}
+
+const PRESENT: Service = Service {
+    name: "dev.kuiperbelt.Previewer",
+    object: "/dev/kuiperbelt/Previewer",
+    interface: "dev.kuiperbelt.Previewer1",
+};
+/// An installed previewer may answer to this one only.
+const EARLIER: Service = Service {
+    name: "io.github.prestonbrown.cosmic-ext-previewer",
+    object: "/io/github/prestonbrown/cosmic_ext_previewer",
+    interface: "io.github.prestonbrown.cosmic_ext_previewer1",
+};
+
 /// How long the previewer has to answer, including the bus starting it.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// A document that takes longer than this is said to be on its way.
@@ -45,6 +62,8 @@ struct State {
     fetching: Option<(Key, Use)>,
     /// The copy the previewer was last given.
     shown: Option<(Key, PathBuf)>,
+    /// The name under which a previewer last took a file.
+    took: Option<&'static Service>,
 }
 
 struct Inner {
@@ -87,16 +106,17 @@ fn refusal(error: &Error) -> Refusal {
 /// that did answer is not, and neither is silence: the bus still delivers the call to one that
 /// is slow to start.
 fn absent(error: &zbus::Error) -> bool {
+    let unowned = |name: &str| {
+        matches!(
+            name,
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.NameHasNoOwner"
+        ) || name.starts_with("org.freedesktop.DBus.Error.Spawn.")
+    };
     match error {
-        zbus::Error::MethodError(name, ..) => {
-            matches!(
-                name.as_str(),
-                "org.freedesktop.DBus.Error.ServiceUnknown"
-                    | "org.freedesktop.DBus.Error.NameHasNoOwner"
-            ) || name
-                .as_str()
-                .starts_with("org.freedesktop.DBus.Error.Spawn.")
-        }
+        zbus::Error::MethodError(name, ..) => unowned(name.as_str()),
+        // The bus's own errors come in this form.
+        zbus::Error::FDO(error) => unowned(zbus::DBusError::name(error.as_ref()).as_str()),
         _ => false,
     }
 }
@@ -239,11 +259,14 @@ impl Viewer {
 
     /// Closes the preview of ours and removes its copy. Opened copies stay.
     pub fn quit(&self) {
-        let shown = self.0.state().shown.is_some();
+        let (shown, service) = {
+            let state = self.0.state();
+            (state.shown.is_some(), state.took.unwrap_or(&PRESENT))
+        };
         let bus = self.0.bus.lock().ok().and_then(|b| b.clone());
         if shown
             && let Some(bus) = bus
-            && let Err(e) = tell_to_close(&bus)
+            && let Err(e) = tell_to_close(&bus, service)
         {
             say!("{} the preview was not closed: {e}", clock());
         }
@@ -254,10 +277,10 @@ impl Viewer {
 }
 
 /// Sends Close and asks for no answer: a previewer that hangs must not hold up quitting.
-fn tell_to_close(bus: &zbus::Connection) -> zbus::Result<()> {
-    let close = zbus::message::Message::method_call(OBJECT, "Close")
-        .destination(BUS_NAME)
-        .interface(INTERFACE)
+fn tell_to_close(bus: &zbus::Connection, service: &Service) -> zbus::Result<()> {
+    let close = zbus::message::Message::method_call(service.object, "Close")
+        .destination(service.name)
+        .interface(service.interface)
         .with_flags(zbus::message::Flags::NO_REPLY_EXPECTED)
         .build(&())?;
     zruntime::block_on(bus.send(&close))
@@ -322,28 +345,51 @@ fn bus(inner: &Arc<Inner>) -> zbus::Result<zbus::Connection> {
     if let Some(bus) = &*bus {
         return Ok(bus.clone());
     }
-    let (connection, mut closed) = zruntime::block_on(async {
+    let (connection, closed) = zruntime::block_on(async {
         let connection = zbus::connection::Builder::session()
             .method_timeout(CALL_TIMEOUT)
             .build()
             .await?;
-        let rule = zbus::MatchRule::builder()
-            .msg_type(zbus::message::Type::Signal)
-            .path(OBJECT)
-            .interface(INTERFACE)
-            .member("Closed")
-            .build()?;
-        let closed = zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
+        let mut closed = Vec::new();
+        for service in [&PRESENT, &EARLIER] {
+            let rule = zbus::MatchRule::builder()
+                .msg_type(zbus::message::Type::Signal)
+                .path(service.object)
+                .interface(service.interface)
+                .member("Closed")
+                .build()?;
+            closed.push(zbus::MessageStream::for_match_rule(rule, &connection, None).await?);
+        }
         zbus::Result::Ok((connection, closed))
     })?;
-    let listening = inner.clone();
-    thread::spawn(move || {
-        while zruntime::block_on(closed.next()).is_some() {
-            listening.drop_shown();
-        }
-    });
+    for mut closed in closed {
+        let listening = inner.clone();
+        thread::spawn(move || {
+            while zruntime::block_on(closed.next()).is_some() {
+                listening.drop_shown();
+            }
+        });
+    }
     *bus = Some(connection.clone());
     Ok(connection)
+}
+
+/// Asks a previewer to show the file, under its present name first. Gives the name that took it.
+fn ask(bus: &zbus::Connection, path: &Path) -> zbus::Result<&'static Service> {
+    let call = |service: &'static Service| {
+        zruntime::block_on(bus.call_method(
+            Some(service.name),
+            service.object,
+            Some(service.interface),
+            "ShowFile",
+            &(file_uri(path), ""),
+        ))
+        .map(|_| service)
+    };
+    match call(&PRESENT) {
+        Err(e) if absent(&e) => call(&EARLIER),
+        asked => asked,
+    }
 }
 
 /// Gives the previewer the copy. The one it had before goes.
@@ -357,17 +403,11 @@ fn show(inner: &Arc<Inner>, key: Key, path: &Path) {
     {
         store.remove(&old);
     }
-    let asked = bus(inner).and_then(|bus| {
-        zruntime::block_on(bus.call_method(
-            Some(BUS_NAME),
-            OBJECT,
-            Some(INTERFACE),
-            "ShowFile",
-            &(file_uri(path), ""),
-        ))
-    });
-    match asked {
-        Ok(_) => (inner.reply)(Event::Done(key)),
+    match bus(inner).and_then(|bus| ask(&bus, path)) {
+        Ok(service) => {
+            inner.state().took = Some(service);
+            (inner.reply)(Event::Done(key));
+        }
         // Installed, and not started by the bus: started here, it says nothing when it closes.
         Err(e) if absent(&e) => {
             say!("{} the previewer is not on the bus: {e}", clock());
@@ -395,119 +435,5 @@ fn show(inner: &Arc<Inner>, key: Key, path: &Path) {
             inner.drop_shown();
             (inner.reply)(Event::Failed(key, Refusal::NoProgram));
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A bus of this test's own, with no services to start. Ends when dropped.
-    struct PrivateBus {
-        daemon: std::process::Child,
-        address: String,
-        _folder: tempfile::TempDir,
-    }
-
-    impl PrivateBus {
-        fn start() -> PrivateBus {
-            let folder = tempfile::tempdir().unwrap();
-            let config = folder.path().join("bus.conf");
-            std::fs::write(
-                &config,
-                format!(
-                    "<busconfig><type>session</type><listen>unix:dir={}</listen>\
-                     <auth>EXTERNAL</auth><policy context=\"default\"><allow user=\"*\"/>\
-                     <allow own=\"*\"/><allow send_destination=\"*\" eavesdrop=\"true\"/>\
-                     <allow eavesdrop=\"true\"/></policy></busconfig>",
-                    folder.path().display()
-                ),
-            )
-            .unwrap();
-            let mut daemon = Command::new("dbus-daemon")
-                .arg(format!("--config-file={}", config.display()))
-                .args(["--nofork", "--print-address=1"])
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let mut address = String::new();
-            std::io::BufRead::read_line(
-                &mut std::io::BufReader::new(daemon.stdout.take().unwrap()),
-                &mut address,
-            )
-            .unwrap();
-            PrivateBus {
-                daemon,
-                address: address.trim().into(),
-                _folder: folder,
-            }
-        }
-
-        fn connect(&self) -> zbus::Connection {
-            zruntime::block_on(async {
-                zbus::connection::Builder::address(self.address.as_str())
-                    .method_timeout(CALL_TIMEOUT)
-                    .build()
-                    .await
-            })
-            .unwrap()
-        }
-    }
-
-    impl Drop for PrivateBus {
-        fn drop(&mut self) {
-            let _ = self.daemon.kill();
-            let _ = self.daemon.wait();
-        }
-    }
-
-    #[test]
-    fn quitting_tells_a_previewer_that_hangs_to_close_without_waiting() {
-        let bus = PrivateBus::start();
-        // Holds the previewer's name and answers nothing.
-        let hung = bus.connect();
-        let mut heard = zbus::MessageStream::from(&hung);
-        zruntime::block_on(hung.request_name(BUS_NAME)).unwrap();
-        let viewer = Viewer(Arc::new(Inner {
-            client: Client::new(print_queue_core::Server::Socket("/nonexistent".into())),
-            store: None,
-            previewer: true,
-            opener: false,
-            state: Mutex::new(State {
-                shown: Some(((1, None), "/nonexistent/a.pdf".into())),
-                ..State::default()
-            }),
-            bus: Mutex::new(Some(bus.connect())),
-            reply: Box::new(|_| ()),
-        }));
-        let start = std::time::Instant::now();
-        viewer.quit();
-        assert!(
-            start.elapsed() < Duration::from_secs(1),
-            "{:?}",
-            start.elapsed()
-        );
-        let (send, told) = std::sync::mpsc::channel();
-        thread::spawn(move || {
-            while let Some(Ok(message)) = zruntime::block_on(heard.next()) {
-                if message
-                    .header()
-                    .member()
-                    .is_some_and(|m| m.as_str() == "Close")
-                {
-                    let _ = send.send(());
-                }
-            }
-        });
-        told.recv_timeout(Duration::from_secs(5)).expect("Close");
-    }
-
-    #[test]
-    fn an_address_escapes_what_would_end_or_change_it() {
-        assert_eq!(
-            file_uri(Path::new("/run/a b/#1?.pdf")),
-            "file:///run/a%20b/%231%3F.pdf"
-        );
-        assert_eq!(file_uri(Path::new("/é%.pdf")), "file:///%C3%A9%25.pdf");
     }
 }

@@ -6,7 +6,8 @@
 //! - The bar does not notice when the compositor closes its menu, and then takes the next click for the one that closes
 //!   it. Its state belongs to its widget id, so a menu closed from outside gives the bar its other id, and with it a
 //!   fresh state.
-//! - The bar does not listen to keys, so the app asks `close` first when Escape is pressed.
+//! - A menu takes Escape itself when it has the keyboard, and the app is told of the same key press. So the app asks
+//!   `escape` first: it says whether the key was the menu's, and closes a menu that did not take it.
 
 use cosmic::Task;
 use cosmic::iced::futures::channel::mpsc;
@@ -15,11 +16,16 @@ use cosmic::iced::window;
 use cosmic::surface::Action;
 use cosmic::widget;
 use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
+
+/// The menu's closing and the key press that caused it reach the app one right after the other.
+const SAME_KEY: Duration = Duration::from_millis(500);
 
 type PopupSettings = Box<dyn Fn() -> SctkPopupSettings + Send + Sync>;
 
-pub struct Menus {
-    queue: mpsc::UnboundedSender<Action>,
+/// `M` is the app's message.
+pub struct Menus<M> {
+    queue: mpsc::UnboundedSender<Action<M>>,
     /// The bar's two ids; `second` says which one it has now.
     ids: [widget::Id; 2],
     second: Cell<bool>,
@@ -27,11 +33,16 @@ pub struct Menus {
     open: Cell<Option<window::Id>>,
     /// Popups closed from here whose end has not been reported yet. A new menu can already have the same id.
     closing: RefCell<Vec<window::Id>>,
+    /// When a menu last closed itself.
+    closed_itself: Cell<Option<Instant>>,
 }
 
-impl Menus {
+impl<M: 'static> Menus<M> {
     /// `name` is the bar's own among the window's widgets. The task runs for as long as the app does.
-    pub fn new<M: Send + 'static>(name: &str) -> (Self, Task<cosmic::Action<M>>) {
+    pub fn new(name: &str) -> (Self, Task<cosmic::Action<M>>)
+    where
+        M: Send,
+    {
         let (queue, actions) = mpsc::unbounded();
         let menus = Self {
             queue,
@@ -42,9 +53,9 @@ impl Menus {
             second: Cell::new(false),
             open: Cell::new(None),
             closing: RefCell::default(),
+            closed_itself: Cell::new(None),
         };
-        let read =
-            Task::stream(actions).map(|a| cosmic::Action::Cosmic(cosmic::app::Action::Surface(a)));
+        let read = Task::stream(actions).map(cosmic::Action::Surface);
         (menus, read)
     }
 
@@ -54,7 +65,7 @@ impl Menus {
     }
 
     /// Passes on what the bar asked for.
-    pub fn send(&self, action: Action) {
+    pub fn send(&self, action: Action<M>) {
         match &action {
             // With a menu open, another popup is one of its submenus.
             Action::Popup(settings, ..) if self.open.get().is_none() => {
@@ -64,6 +75,7 @@ impl Menus {
             Action::DestroyPopup(id) if self.open.get() == Some(*id) => {
                 self.open.set(None);
                 self.closing.borrow_mut().push(*id);
+                self.closed_itself.set(Some(Instant::now()));
             }
             // Both ids know the bar's size, so a bar that is folded for lack of room stays folded.
             Action::ResponsiveMenuBar {
@@ -85,12 +97,15 @@ impl Menus {
         self.pass(action);
     }
 
-    /// Closes the open menu; false when there is none.
-    pub fn close(&self) -> bool {
+    /// Escape was pressed; `captured` says whether a widget took it. True when the key was for a menu, which is closed
+    /// then, and nothing else may answer it.
+    pub fn escape(&self, captured: bool) -> bool {
+        let itself = self.closed_itself.take();
         let Some(id) = self.open.get() else {
-            return false;
+            return captured && itself.is_some_and(|t| t.elapsed() < SAME_KEY);
         };
         self.send(Action::DestroyPopup(id));
+        self.closed_itself.set(None);
         self.renew();
         true
     }
@@ -110,7 +125,7 @@ impl Menus {
         self.second.set(!self.second.get());
     }
 
-    fn pass(&self, action: Action) {
+    fn pass(&self, action: Action<M>) {
         // Fails only when the reading task is gone, which is when the app ends.
         let _ = self.queue.unbounded_send(action);
     }
@@ -121,7 +136,7 @@ mod tests {
     use super::*;
     use cosmic::surface::action::{LiveSettings, destroy_popup, simple_popup};
 
-    fn popup(id: window::Id, parent: window::Id) -> Action {
+    fn popup(id: window::Id, parent: window::Id) -> Action<()> {
         simple_popup::<()>(
             LiveSettings::default,
             move || SctkPopupSettings {
@@ -137,8 +152,8 @@ mod tests {
         )
     }
 
-    fn menus() -> (Menus, window::Id, window::Id) {
-        let (m, _) = Menus::new::<()>("bar");
+    fn menus() -> (Menus<()>, window::Id, window::Id) {
+        let (m, _) = Menus::new("bar");
         (m, window::Id::unique(), window::Id::unique())
     }
 
@@ -150,7 +165,7 @@ mod tests {
         assert_eq!(m.id(), first);
         m.closed(menu);
         assert_ne!(m.id(), first);
-        assert!(!m.close());
+        assert!(!m.escape(false));
         m.closed(menu);
         assert_ne!(m.id(), first);
     }
@@ -163,7 +178,7 @@ mod tests {
         m.send(destroy_popup(menu));
         m.closed(menu);
         assert_eq!(m.id(), first);
-        assert!(!m.close());
+        assert!(!m.escape(false));
     }
 
     #[test]
@@ -175,7 +190,7 @@ mod tests {
         m.send(popup(menu, window));
         m.closed(menu);
         assert_eq!(m.id(), first);
-        assert!(m.close());
+        assert!(m.escape(false));
         assert_ne!(m.id(), first);
     }
 
@@ -188,16 +203,41 @@ mod tests {
         m.send(popup(deeper, sub));
         m.closed(deeper);
         m.closed(sub);
-        assert!(m.close());
+        assert!(m.escape(false));
     }
 
     #[test]
     fn close_closes_the_open_menu_and_only_that() {
         let (m, window, menu) = menus();
-        assert!(!m.close());
+        assert!(!m.escape(false));
         m.closed(window);
         m.send(popup(menu, window));
-        assert!(m.close());
-        assert!(!m.close());
+        assert!(m.escape(false));
+        assert!(!m.escape(false));
+    }
+
+    #[test]
+    fn a_menu_that_took_escape_itself_keeps_the_key_from_the_window_once() {
+        let (m, id, parent) = menus();
+        m.send(popup(id, parent));
+        m.send(destroy_popup(id));
+        assert!(m.escape(true), "the menu's key");
+        assert!(!m.escape(true), "the next one is the window's");
+    }
+
+    #[test]
+    fn escape_that_no_widget_took_is_the_windows_after_a_menu_closed() {
+        let (m, id, parent) = menus();
+        m.send(popup(id, parent));
+        m.send(destroy_popup(id));
+        assert!(!m.escape(false));
+    }
+
+    #[test]
+    fn a_menu_closed_by_escape_leaves_the_next_captured_escape_to_the_window() {
+        let (m, id, parent) = menus();
+        m.send(popup(id, parent));
+        assert!(m.escape(false));
+        assert!(!m.escape(true));
     }
 }

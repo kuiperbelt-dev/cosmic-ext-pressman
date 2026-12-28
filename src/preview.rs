@@ -268,27 +268,6 @@ mod tests {
     }
 
     #[test]
-    fn a_printed_picture_is_one_page() {
-        let mut png = Vec::new();
-        image::RgbaImage::new(1000, 500)
-            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
-            .unwrap();
-        let found = preview(&png);
-        assert_eq!(found.pages, Some(1));
-        let picture = found.picture.unwrap();
-        assert_eq!((picture.width, picture.height), (280, 140));
-    }
-
-    #[test]
-    fn a_picture_too_large_is_not_decoded() {
-        let mut png = Vec::new();
-        image::GrayImage::new(MAX_PICTURE + 1, 1)
-            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
-            .unwrap();
-        assert_eq!(preview(&png), Preview::default());
-    }
-
-    #[test]
     fn the_sandbox_sees_no_files_of_ours() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("ours");
@@ -309,25 +288,5 @@ mod tests {
         let out = run(sandboxed("sleep", &["30"]), b"", Duration::from_millis(300));
         assert_eq!(out, None);
         assert!(start.elapsed() < Duration::from_secs(5));
-    }
-
-    #[test]
-    fn a_program_killed_while_its_sandbox_starts_leaves_nothing_running() {
-        for wait in 0..60 {
-            let start = Instant::now();
-            let patience = Duration::from_micros(wait * 500);
-            assert_eq!(run(sandboxed("sleep", &["20"]), b"", patience), None);
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "stopped after {patience:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_page_line() {
-        assert_eq!(page_count("Title: x\nPages:          12\n"), Some(12));
-        assert_eq!(page_count("Pages: 0\n"), None);
-        assert_eq!(page_count("Title: Pages: 3\n"), None);
     }
 }

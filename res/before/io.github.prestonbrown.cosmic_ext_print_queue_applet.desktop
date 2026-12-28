@@ -1,0 +1,12 @@
+# The applet under its ID up to version 0.1.1, for a panel that still names it. The applet then puts its new name there.
+# No X-CosmicApplet: COSMIC Settings would list the applet twice. Goes away with version 0.1.4.
+[Desktop Entry]
+Type=Application
+Name=Print Queue
+Exec=cosmic-ext-print-queue-applet
+Icon=dev.kuiperbelt.PrintQueue
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+X-CosmicHoverPopup=Auto
+X-OverflowPriority=10

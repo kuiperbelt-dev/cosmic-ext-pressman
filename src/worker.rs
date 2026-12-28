@@ -34,7 +34,14 @@ pub enum Act {
     Pause(String),
     Resume(String),
     PrintAgain(i32),
+    /// Sends jobs to another printer.
+    MoveTo {
+        ids: Vec<i32>,
+        to: String,
+    },
     ReadFinished,
+    /// Reads the server again. Every request ends with that; this one asks for nothing else.
+    Look,
     /// Prints the system's test page on this printer.
     TestPage(String),
     /// How many pages a job's file has.
@@ -54,7 +61,16 @@ pub enum Reply {
     /// These jobs could not be deleted.
     NotDeleted(Vec<i32>),
     /// Something asked for did not happen.
-    Failed(Error),
+    Failed(Error, Asked),
+}
+
+/// What a failure was about, where that decides how it is said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    Move,
+    Pause,
+    Resume,
+    Other,
 }
 
 /// Moves the jobs named until they are in the order given. Jobs not named keep their places.
@@ -117,12 +133,13 @@ impl Worker {
                 move |update| updates(Reply::Update(update)),
             );
             let mut pending: Vec<Deletion> = Vec::new();
-            let failed = |result: Result<(), Error>| {
+            let refused = |asked, result: Result<(), Error>| {
                 if let Err(e) = result {
                     say!("{} {e}", clock());
-                    reply(Reply::Failed(e));
+                    reply(Reply::Failed(e, asked));
                 }
             };
+            let failed = |result| refused(Asked::Other, result);
             while let Ok(act) = receive.recv() {
                 match act {
                     Act::Hold(ids) => ids.into_iter().for_each(|id| failed(client.hold(id))),
@@ -162,14 +179,18 @@ impl Worker {
                         .drain(..)
                         .for_each(|deletion| failed(deletion.commit(&client))),
                     Act::Order { printer, ids } => failed(arrange(&client, &printer, &ids)),
-                    Act::Pause(printer) => failed(client.pause(&printer)),
-                    Act::Resume(printer) => failed(client.resume(&printer)),
+                    Act::Pause(printer) => refused(Asked::Pause, client.pause(&printer)),
+                    Act::Resume(printer) => refused(Asked::Resume, client.resume(&printer)),
                     Act::PrintAgain(id) => failed(client.print_again(id)),
+                    Act::MoveTo { ids, to } => ids
+                        .into_iter()
+                        .for_each(|id| refused(Asked::Move, client.move_to(id, &to))),
                     Act::ReadFinished => match client.jobs(Which::Finished) {
                         Ok(jobs) => reply(Reply::Finished(jobs)),
                         // The watcher says that the server is gone.
                         Err(e) => say!("{} finished jobs were not read: {e}", clock()),
                     },
+                    Act::Look => {}
                     Act::TestPage(printer) => failed(test_page(&client, &printer)),
                     Act::FilePages { id, created, pages } => {
                         watcher.file_pages(id, created, pages);

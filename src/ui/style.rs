@@ -165,7 +165,7 @@ pub fn circle<'a, M: 'a>(icon: widget::icon::Handle, trouble: bool) -> Element<'
                     cosmic.accent_text_color().into(),
                 )
             };
-            let mut style = filled(back, Some(text), [20.0; 4]);
+            let mut style = filled(back, Some(text), cosmic.corner_radii.radius_xl);
             style.icon_color = Some(text);
             style
         })
@@ -179,20 +179,6 @@ pub fn sign<'a, M: 'a>(icon: widget::icon::Handle, trouble: bool) -> Element<'a,
         .style(move |t: &Theme| container::Style {
             icon_color: trouble.then(|| t.cosmic().warning_text_color().into()),
             ..Default::default()
-        })
-        .into()
-}
-
-/// The sign over an empty page.
-pub fn big_circle<'a, M: 'a>(icon: &'a str) -> Element<'a, M> {
-    let symbol = widget::icon(widget::icon::from_name(icon).size(32).handle()).size(32);
-    widget::container(symbol)
-        .center(Length::Fixed(72.0))
-        .style(|t: &Theme| {
-            let on = t.cosmic().on_bg_color();
-            let mut style = filled(faded(on, 0.1), None, [36.0; 4]);
-            style.icon_color = Some(faded(on, 0.7));
-            style
         })
         .into()
 }
@@ -233,7 +219,7 @@ pub fn progress<'a, M: 'a>(part: f32, trouble: bool) -> Element<'a, M> {
                     (true, true) => cosmic.warning_color().into(),
                     (false, _) => faded(cosmic.on_bg_color(), 0.15),
                 };
-                filled(color, None, [3.0; 4])
+                filled(color, None, cosmic.corner_radii.radius_xs)
             })
     };
     let mut bar = widget::row::with_capacity(2);
@@ -253,13 +239,14 @@ pub fn level<'a, M: 'a>(part: f32, color: Option<Color>) -> Element<'a, M> {
         widget::container(widget::Space::new().height(Length::Fixed(8.0)))
             .width(Length::FillPortion(portion.max(1)))
             .style(move |t: &Theme| {
-                let on_bg = t.cosmic().on_bg_color();
+                let cosmic = t.cosmic();
+                let on_bg = cosmic.on_bg_color();
                 let shade = if on {
                     color.unwrap_or_else(|| faded(on_bg, 0.55))
                 } else {
                     faded(on_bg, 0.15)
                 };
-                filled(shade, None, [4.0; 4])
+                filled(shade, None, cosmic.corner_radii.radius_xs)
             })
     };
     let mut bar = widget::row::with_capacity(2);
@@ -280,8 +267,9 @@ pub fn side_button<'a, M: Clone + 'static>(
     on_press: M,
 ) -> Element<'a, M> {
     let sp = theme::spacing();
+    let radius = theme::active().cosmic().corner_radii.radius_s;
     widget::button::custom(content)
-        .class(theme::Button::ListItem([8.0; 4]))
+        .class(theme::Button::ListItem(radius))
         .selected(selected)
         .name(name)
         .padding([sp.space_xxs, sp.space_xs])

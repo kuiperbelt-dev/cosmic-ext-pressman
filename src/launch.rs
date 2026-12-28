@@ -41,6 +41,14 @@ pub fn queue(printer: Option<&str>, token: Option<&str>) {
     spawn(command, token);
 }
 
+/// The desktop's page where applets are added to the panel.
+pub fn panel_settings() {
+    let (program, page) = crate::panel::SETTINGS;
+    let mut command = Command::new(program);
+    command.arg(page);
+    spawn(command, None);
+}
+
 pub fn printer_settings(token: Option<&str>) {
     spawn(Command::new(PRINTER_SETTINGS), token);
 }

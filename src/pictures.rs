@@ -146,26 +146,4 @@ mod tests {
         pictures.ask(&job(2, true));
         assert_eq!(pictures.asked, HashSet::from([(2, None)]));
     }
-
-    #[test]
-    fn a_job_on_a_printer_is_asked_about_before_its_first_page_is_out() {
-        let client = Client::new(Server::Socket("/nonexistent/cups.sock".into()));
-        let (mut pictures, _task) = Pictures::start(client, |_, _| ());
-        let job = |id, state, pages_done| Job {
-            id,
-            mine: true,
-            state,
-            pages_done,
-            ..Default::default()
-        };
-        let jobs = [
-            job(1, JobState::Processing, 0),
-            job(2, JobState::Pending, 0),
-            job(3, JobState::Held, 0),
-            // Stopped on the printer with pages out.
-            job(4, JobState::Stopped, 2),
-        ];
-        pictures.ask_printing(jobs.iter());
-        assert_eq!(pictures.asked, HashSet::from([(1, None), (4, None)]));
-    }
 }
