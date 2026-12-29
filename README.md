@@ -29,7 +29,15 @@ If you'd rather not add it, download the `.deb` from the [releases page](https:/
 sudo apt install ./cosmic-ext-print-queue_*_amd64.deb
 ```
 
-It's for Pop!_OS, Ubuntu 24.04 or newer, and Debian 13, on 64-bit Intel and AMD processors. Print Queue is made for COSMIC; the panel icon and the notifications don't work without it.
+On Fedora:
+
+```sh
+sudo curl -Lo /etc/yum.repos.d/kuiperbelt.repo \
+  https://dnf.kuiperbelt.dev/kuiperbelt.repo
+sudo dnf install cosmic-ext-print-queue
+```
+
+It's for Pop!_OS, Ubuntu 24.04 or newer, Debian 13, and Fedora 44 and 45, on 64-bit Intel and AMD processors. Print Queue is made for COSMIC; the panel icon and the notifications don't work without it.
 
 It shows the printers you've set up on your computer, through CUPS. If you also install [Previewer](https://github.com/kuiperbelt-dev/cosmic-ext-previewer), you can look at all the pages of a job.
 
