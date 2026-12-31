@@ -1,10 +1,12 @@
 //! The window.
 
 mod app;
-mod by_key;
+pub mod by_key;
 mod drawer;
 mod layout;
 pub(crate) mod rows;
+mod setting;
+mod setting_view;
 pub(crate) mod style;
 mod view;
 

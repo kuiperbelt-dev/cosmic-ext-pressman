@@ -1,7 +1,8 @@
-//! Lines for the log and answers on stdout that never end the program. `eprintln!` and `println!` panic when the
+//! Usage messages and answers that never end the program. `eprintln!` and `println!` panic when the
 //! line cannot be written: a closed pipe, a full disk. The same file in every app.
 //!
-//! `say!` is for the log (stderr), `answer!` for what the program was asked to print (stdout).
+//! `say!` is for a person at the terminal (stderr), `answer!` for what the program was asked to print (stdout).
+//! Lines for the log go through `cosmic-ext-log`.
 
 #![allow(dead_code, unused_macros)]
 

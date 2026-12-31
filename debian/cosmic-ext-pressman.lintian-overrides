@@ -1,0 +1,3 @@
+# COSMIC finds panel applets by the COSMIC category, which is not in the menu specification.
+cosmic-ext-pressman: desktop-entry-invalid-category COSMIC [usr/share/applications/dev.kuiperbelt.Pressman.Applet.desktop]
+cosmic-ext-pressman: desktop-entry-lacks-main-category [usr/share/applications/dev.kuiperbelt.Pressman.Applet.desktop]

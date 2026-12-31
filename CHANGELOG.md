@@ -1,4 +1,49 @@
-# Print Queue changelog
+# Pressman changelog
+
+## 0.2.0 (2026-12-31)
+
+- Progress bars glide from page to page instead of jumping.
+- Problems are written to the system log.
+- Buttons and spacing follow the density set in COSMIC.
+- While something of yours prints, a small window by the panel shows how far it is, with pause and
+  delete, says when it is done and closes itself. It never takes the keyboard. It can be turned
+  off in Settings.
+- The progress bar keeps moving while a job prints and its pages cannot be counted.
+- "Print envelope" is in the app launcher, with an icon of its own.
+- Print Queue is now called Pressman. Your settings, the panel applet, dock pins, keyboard
+  shortcuts and envelope addresses stay.
+- The window opens on the printer that is busy, or else on the one that printed last.
+- The "Finished" list is now called "History".
+- Print an envelope, from File or from the app's icon: type or paste the address, see it as it
+  will come out, and print. A first test sheet shows how to put envelopes into each printer.
+- Before an envelope is sent, a picture shows how to put it in: which side, which way round, in
+  the back feed, the front slot or the paper tray.
+- On an envelope, type a name in To and pick the person's address from your contacts.
+- The "Contacts" button by To lists everybody with a postal address, with a search.
+- Add a printer: printers on the network or on a cable are found as you open
+  "+ Add printer", and one can be added by its address.
+- A new Setup page for each printer: its name, the default printer, paper, one side or both,
+  color, ink levels, a test page and Remove.
+- The test page is Pressman's own: the printer's name, connection and paper, color bars, grays,
+  fine lines, rulers in inches and centimeters, and what to do if something looks wrong. It is
+  one sheet of the paper set for the printer.
+- Setup also has paper type, quality, borderless printing and the paper tray, where the printer
+  offers them.
+- A printer added here shows up once in other programs' print dialogs.
+- A printer set to the wrong paper, or listed twice, says "Needs a look" and can be put right
+  with one button.
+- A printer added here tries again when it comes back, without "Resume", and the first one
+  becomes the default.
+- A stopped printer has "Resume" on its Setup page too.
+- A printer that came by itself from the network keeps its paper, sides and color after a restart.
+- A printer added by its IP address is found again when the router gives it a new one, if it
+  announces itself.
+- A USB printer plugged in while you look appears in the list.
+- Pressman no longer opens a separate printer settings program.
+- Printers show a picture of what they are made of: scanner, paper tray, inks and so on.
+- A stopped printer that is unplugged or cannot be found says "Not connected", not "Paused".
+- A printer entry whose USB address is another printer's says "Needs a look", with a button to
+  add that printer.
 
 ## 0.1.2 (2026-12-28)
 

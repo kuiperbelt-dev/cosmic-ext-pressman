@@ -1,7 +1,11 @@
-name := 'cosmic-ext-print-queue'
-export APPID := 'dev.kuiperbelt.PrintQueue'
-# The ID up to version 0.1.1, kept for dock pins and panels. Goes away with version 0.1.4.
+name := 'cosmic-ext-pressman'
+export APPID := 'dev.kuiperbelt.Pressman'
+# The IDs of earlier versions, kept for dock pins and panels, and the command name of 0.1, kept for
+# keyboard shortcuts and a panel that is running. All stay for two releases, 0.2.0 the first.
 old-id := 'io.github.prestonbrown.cosmic_ext_print_queue'
+old-id-2 := 'dev.kuiperbelt.PrintQueue'
+old-name := 'cosmic-ext-print-queue'
+apps-dst := base-dir / 'share' / 'applications'
 
 rootdir := ''
 prefix := '/usr'
@@ -12,7 +16,7 @@ cargo-target-dir := env('CARGO_TARGET_DIR', 'target')
 bin-src := cargo-target-dir / 'release' / name
 bin-dst := base-dir / 'bin' / name
 
-applet-name := 'cosmic-ext-print-queue-applet'
+applet-name := 'cosmic-ext-pressman-applet'
 applet-id := APPID + '.Applet'
 applet-src := cargo-target-dir / 'release' / applet-name
 applet-dst := base-dir / 'bin' / applet-name
@@ -20,6 +24,9 @@ applet-desktop-src := 'res' / (applet-id + '.desktop')
 applet-desktop-dst := base-dir / 'share' / 'applications' / (applet-id + '.desktop')
 
 desktop-src := 'res' / (APPID + '.desktop')
+# The envelope window's own entry, so that the dock shows its icon.
+envelope-desktop-src := 'res' / (APPID + '.Envelope.desktop')
+envelope-desktop-dst := base-dir / 'share' / 'applications' / (APPID + '.Envelope.desktop')
 desktop-dst := base-dir / 'share' / 'applications' / (APPID + '.desktop')
 
 metainfo-src := 'res' / (APPID + '.metainfo.xml')
@@ -32,13 +39,12 @@ applet-man-dst := base-dir / 'share' / 'man' / 'man1' / (applet-name + '.1')
 
 icon-src := 'res' / (APPID + '.svg')
 icon-dst := base-dir / 'share' / 'icons' / 'hicolor' / 'scalable' / 'apps' / (APPID + '.svg')
+envelope-icon-src := 'res' / (APPID + '.Envelope.svg')
+envelope-icon-dst := base-dir / 'share' / 'icons' / 'hicolor' / 'scalable' / 'apps' / (APPID + '.Envelope.svg')
 icon-symbolic-src := 'res' / (APPID + '-symbolic.svg')
 icon-symbolic-dst := base-dir / 'share' / 'icons' / 'hicolor' / 'symbolic' / 'apps' / (APPID + '-symbolic.svg')
 
-old-desktop-src := 'res' / 'before' / (old-id + '.desktop')
-old-desktop-dst := base-dir / 'share' / 'applications' / (old-id + '.desktop')
-old-applet-desktop-src := 'res' / 'before' / (old-id + '_applet.desktop')
-old-applet-desktop-dst := base-dir / 'share' / 'applications' / (old-id + '_applet.desktop')
+old-entries := old-id + ' ' + old-id + '_applet ' + old-id-2 + ' ' + old-id-2 + '.Applet ' + old-id-2 + '.Envelope'
 
 default: build-release
 
@@ -66,7 +72,7 @@ check:
 # Works the main paths of the window and the applet in a virtual desktop against a private CUPS server.
 ui-check *args:
     cargo build
-    cargo build -p print-queue-core --example state
+    cargo build -p pressman-core --example state
     env -u WAYLAND_DISPLAY -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u CUPS_SERVER tools/ui-check.sh {{args}}
 
 # Rewrites THIRD-PARTY-LICENSES.md and fails if a crate's license does not fit GPL-3.0-or-later.
@@ -78,16 +84,22 @@ install:
     install -Dm0755 {{applet-src}} {{applet-dst}}
     install -Dm0644 {{applet-desktop-src}} {{applet-desktop-dst}}
     install -Dm0644 {{desktop-src}} {{desktop-dst}}
-    install -Dm0644 {{old-desktop-src}} {{old-desktop-dst}}
-    install -Dm0644 {{old-applet-desktop-src}} {{old-applet-desktop-dst}}
+    install -Dm0644 {{envelope-desktop-src}} {{envelope-desktop-dst}}
+    for e in {{old-entries}}; do install -Dm0644 res/before/$e.desktop {{apps-dst}}/$e.desktop; done
+    ln -sfn {{name}} {{base-dir / 'bin' / old-name}}
+    ln -sfn {{applet-name}} {{base-dir / 'bin' / (old-name + '-applet')}}
     install -Dm0644 {{metainfo-src}} {{metainfo-dst}}
     install -Dm0644 {{man-src}} {{man-dst}}
     install -Dm0644 {{applet-man-src}} {{applet-man-dst}}
+    ln -sfn {{name}}.1 {{base-dir / 'share' / 'man' / 'man1' / (old-name + '.1')}}
+    ln -sfn {{applet-name}}.1 {{base-dir / 'share' / 'man' / 'man1' / (old-name + '-applet.1')}}
     install -Dm0644 {{icon-src}} {{icon-dst}}
     install -Dm0644 {{icon-symbolic-src}} {{icon-symbolic-dst}}
+    install -Dm0644 {{envelope-icon-src}} {{envelope-icon-dst}}
 
 uninstall:
-    rm -f {{bin-dst}} {{applet-dst}} {{applet-desktop-dst}} {{desktop-dst}} {{old-desktop-dst}} {{old-applet-desktop-dst}} {{metainfo-dst}} {{man-dst}} {{applet-man-dst}} {{icon-dst}} {{icon-symbolic-dst}}
+    rm -f {{bin-dst}} {{applet-dst}} {{applet-desktop-dst}} {{desktop-dst}} {{envelope-desktop-dst}} {{base-dir / 'bin' / old-name}} {{base-dir / 'bin' / (old-name + '-applet')}} {{metainfo-dst}} {{man-dst}} {{applet-man-dst}} {{icon-dst}} {{icon-symbolic-dst}} {{envelope-icon-dst}} {{base-dir / 'share' / 'man' / 'man1' / (old-name + '.1')}} {{base-dir / 'share' / 'man' / 'man1' / (old-name + '-applet.1')}}
+    for e in {{old-entries}}; do rm -f {{apps-dst}}/$e.desktop; done
 
 vendor:
     #!/usr/bin/env bash

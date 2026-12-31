@@ -40,19 +40,23 @@ where
 pub fn paper(media: &str) -> String {
     let parts: Vec<&str> = media.split('_').collect();
     let known = |name: &str| match name {
-        "letter" => Some("Letter"),
-        "legal" => Some("Legal"),
-        "executive" => Some("Executive"),
-        "ledger" => Some("Tabloid"),
-        "a3" => Some("A3"),
-        "a4" => Some("A4"),
-        "a5" => Some("A5"),
-        "a6" => Some("A6"),
-        "b5" => Some("B5"),
+        "letter" => Some(fl!("paper-letter")),
+        "legal" => Some(fl!("paper-legal")),
+        "executive" => Some(fl!("paper-executive")),
+        "ledger" => Some(fl!("paper-tabloid")),
+        "a3" => Some("A3".into()),
+        "a4" => Some("A4".into()),
+        "a5" => Some("A5".into()),
+        "a6" => Some("A6".into()),
+        "b5" => Some("B5".into()),
         _ => None,
     };
+    let measured = |size: &str| match size.strip_suffix("in").and_then(|s| s.split_once('x')) {
+        Some((width, height)) => fl!("paper-inches", width = width, height = height),
+        None => size.to_owned(),
+    };
     match parts.as_slice() {
-        [_, name, size] => known(name).map_or_else(|| size.to_string(), str::to_owned),
+        [_, name, size] => known(name).unwrap_or_else(|| measured(size)),
         _ => media.to_owned(),
     }
 }

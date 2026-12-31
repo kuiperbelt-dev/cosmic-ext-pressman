@@ -98,4 +98,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" \
-            --title "Print Queue ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md" --prerelease
+            --title "Pressman ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md" --prerelease

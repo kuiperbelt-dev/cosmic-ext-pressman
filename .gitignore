@@ -5,7 +5,7 @@
 __pycache__/
 .cargo/
 .cargo-vendor/
-debian/cosmic-ext-print-queue/
+debian/cosmic-ext-pressman/
 debian/.debhelper/
 debian/files
 debian/*.substvars

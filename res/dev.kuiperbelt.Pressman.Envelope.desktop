@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Print envelope
+Comment=Address an envelope and print it
+Exec=cosmic-ext-pressman --envelope
+Icon=dev.kuiperbelt.Pressman.Envelope
+Terminal=false
+Categories=Settings;HardwareSettings;Printing;
+StartupNotify=true
+StartupWMClass=dev.kuiperbelt.Pressman.Envelope

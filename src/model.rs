@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use print_queue_core::words::JobStatus;
-use print_queue_core::{Job, JobState, Printer, Snapshot, job_controls, op};
+use pressman_core::words::JobStatus;
+use pressman_core::{Job, JobState, Printer, Snapshot, job_controls, op};
 
 use crate::worker::Act;
 
@@ -34,6 +34,8 @@ pub enum Tab {
     #[default]
     Queue,
     Finished,
+    /// The printer's setup, with no jobs.
+    Setup,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,6 +89,8 @@ pub struct Model {
     jobs: Vec<Job>,
     /// The queue name of the printer picked in the sidebar.
     picked: Option<String>,
+    /// Where to look when no printer is busy, best first.
+    usual: Vec<String>,
     /// Jobs not to show: being deleted, or deleted and not yet gone from the server's list.
     hidden: BTreeSet<i32>,
     deleted: Vec<Deleted>,
@@ -123,7 +127,7 @@ impl Model {
         let listed = |id: &i32| self.jobs.iter().any(|j| j.id == *id);
         self.hidden.retain(|id| listed(id) || pending(id));
         if self.picked.is_none() {
-            self.picked = self.busiest().map(|p| p.name.clone());
+            self.picked = self.first_look().map(|p| p.name.clone());
         }
         self.rebuild();
         let back: BTreeSet<i32> = self
@@ -147,7 +151,22 @@ impl Model {
         self.prune();
     }
 
-    /// Where to look first: a printer with a job on it, else one with jobs waiting.
+    /// The printers to look at first when none is busy, best first. Takes effect with the
+    /// next list, if no printer is picked by then.
+    pub fn set_usual(&mut self, printers: Vec<String>) {
+        self.usual = printers;
+    }
+
+    /// Where to look first: a busy printer, else the first of the usual ones that is still
+    /// there, else the first by name. Picked once, so that later lists move nobody.
+    fn first_look(&self) -> Option<&Printer> {
+        let usual = |name: &String| self.printers.iter().find(|p| &p.name == name);
+        self.busiest()
+            .or_else(|| self.usual.iter().find_map(usual))
+            .or_else(|| self.printers.first())
+    }
+
+    /// A printer with a job on it, else one with jobs waiting.
     fn busiest(&self) -> Option<&Printer> {
         let printing = |p: &Printer| {
             self.queued(&p.name)
@@ -166,6 +185,11 @@ impl Model {
             .iter()
             .find(|p| Some(&p.name) == self.picked.as_ref())
             .or_else(|| self.printers.first())
+    }
+
+    /// Makes the printer on screen the picked one, so that another does not take its place when the list changes.
+    pub fn stay(&mut self) {
+        self.picked = self.printer().map(|p| p.name.clone());
     }
 
     pub fn pick(&mut self, printer: &str) {
@@ -219,6 +243,7 @@ impl Model {
                 .filter(|j| j.printer == printer)
                 .cloned()
                 .collect(),
+            Tab::Setup => Vec::new(),
         };
         let previous = if self.held { &self.rows[..] } else { &[] };
         self.rows = settle(previous, jobs);
@@ -435,7 +460,7 @@ impl Model {
         if jobs.is_empty() {
             return Vec::new();
         }
-        let title = (jobs.len() == 1).then(|| print_queue_core::words::job_title(jobs[0]).into());
+        let title = (jobs.len() == 1).then(|| crate::words::job_title(jobs[0]));
         let ids: Vec<i32> = jobs.iter().map(|j| j.id).collect();
         let next = self.after(&ids);
         let mut acts: Vec<Act> = self.commit().into_iter().collect();
@@ -507,7 +532,7 @@ impl Model {
                 undoable.push(id);
                 self.deleted.push(Deleted {
                     id,
-                    title: print_queue_core::words::job_title(job).into(),
+                    title: crate::words::job_title(job),
                     printing: job.state == JobState::Processing,
                 });
             } else {
@@ -689,18 +714,39 @@ fn move_order(queue: &[i32], ids: &[i32], to: Move) -> Vec<i32> {
     order
 }
 
-/// How full a job's progress bar is, or `None` for no bar. A job on a printer that gives no
-/// count, and one that starts over, show an empty one; a count past the total shows none.
-pub fn progress(status: JobStatus, pages_done: u32, total: Option<u32>) -> Option<f32> {
+/// The progress bar of a job.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Bar {
+    /// Filled as far as this part.
+    Part(f32),
+    /// It prints, and how far it is cannot be told.
+    Moving,
+}
+
+impl Bar {
+    /// The bar where nothing may move: empty while no page is counted, and none without a total.
+    pub fn still(self, total: Option<u32>) -> Option<f32> {
+        match self {
+            Bar::Part(part) => Some(part),
+            Bar::Moving => total.filter(|t| *t > 0).map(|_| 0.0),
+        }
+    }
+}
+
+/// A job's progress bar, or `None` for no bar. One that starts over shows an empty bar.
+pub fn progress(status: JobStatus, pages_done: u32, total: Option<u32>) -> Option<Bar> {
     let total = total.filter(|t| *t > 0);
     match status {
-        JobStatus::StartsOver => Some(0.0),
+        JobStatus::StartsOver => Some(Bar::Part(0.0)),
         // In trouble before the first page there is nothing a bar could show.
         JobStatus::Trouble(_) if pages_done == 0 => None,
-        JobStatus::Printing { .. } if pages_done == 0 => total.map(|_| 0.0),
-        JobStatus::Printing { .. } | JobStatus::Trouble(_) => total
-            .filter(|&total| pages_done <= total)
-            .map(|total| pages_done as f32 / total as f32),
+        JobStatus::Printing { .. } if pages_done == 0 => Some(Bar::Moving),
+        JobStatus::Printing { .. } | JobStatus::Trouble(_) => {
+            let known = total
+                .filter(|&total| pages_done <= total)
+                .map(|total| Bar::Part(pages_done as f32 / total as f32));
+            known.or_else(|| (!status.is_trouble()).then_some(Bar::Moving))
+        }
         _ => None,
     }
 }
@@ -723,7 +769,7 @@ pub fn how_far(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use print_queue_core::Operations;
+    use pressman_core::Operations;
 
     pub fn printer(name: &str, operations: &[u16]) -> Printer {
         Printer {

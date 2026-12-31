@@ -30,5 +30,6 @@ mkdir dist
 # The package build vendors the crates and points cargo at them, which must not outlive it.
 trap 'rm -rf .cargo .cargo-vendor' EXIT
 dpkg-buildpackage -us -uc -b -d
-mv ../cosmic-ext-print-queue_*.deb dist/
+# The second is the empty package that takes installs of the earlier name over.
+mv ../cosmic-ext-pressman_*.deb ../cosmic-ext-print-queue_*.deb dist/
 ls -l dist

@@ -1,13 +1,14 @@
-# Print Queue manual
+# Pressman manual
 
-Shows what is printing and what is waiting on your printers: those set up in CUPS, the printing system.
+Print manager: your printers, their jobs, and envelopes. It works with CUPS, the printing system.
 
 ## The window
 
 ![The queue with three printers](images/queue.png)
 
 - The printers are on the left when there is more than one, each with its number of jobs.
-- **Queue** lists the jobs in the order they print. **Finished** lists what has ended.
+- The window opens on a busy printer, else the one that printed last, else the default.
+- **Queue** lists the jobs in the order they print. **History** lists what has ended.
 - **Pause** and **Resume** stop and start the printer.
 - A printing job shows "Page 5 of 12" only when the printer reports it. Otherwise it says "Printing".
 - In a narrow window the switch moves above the list, and the printers show as icons.
@@ -31,11 +32,32 @@ A warning or pause sign takes the icon's place.
 - **Needs attention**: what the printer reports follows its name.
 - Printers with the same name show their location, else their queue name.
 
-### Adding and removing printers
+### Adding a printer
 
-- **File > Add or remove printers…**, or the same under the list of printers.
-- With one printer there is no list: use the gear button beside **Info**.
-- All need `system-config-printer`. Without it they say to install it.
+![Add printer](images/add-printer.png)
+
+- **+ Add printer** above the printers, or **File > Add printer…**.
+- Printers on the network or on a cable appear as they are found. One plugged in now appears too.
+- Not listed? **Enter address…** takes an IP address or a name.
+- A printer that needs a driver from its maker cannot be added here.
+- The first printer becomes the default.
+
+### Setup
+
+![Setup](images/setup.png)
+
+**Setup**, beside **Queue** and **History**, shows the chosen printer:
+
+- Name, default printer, paper size, one side or both, color and ink levels.
+- Paper type, quality, borderless and paper tray, where the printer offers them.
+- These are the settings for every print.
+- Choosing a photo paper sets quality to **High**; **Undo** takes it back.
+- **Borderless** is gray for a size the printer cannot print to the edge.
+- **Print test page**, **More settings in browser** and **Remove…**.
+- A stopped printer has **Resume**.
+- **Needs a look**: Letter and A4 are mixed up, or the printer is listed twice. The button there fixes it.
+- A printer that was off prints what waited once it is back.
+- Some changes need an administrator. Others are then saved for you only.
 
 ### Jobs
 
@@ -65,25 +87,44 @@ Ctrl+click or Shift+click selects several jobs. The buttons below the list act o
 
 ![Three jobs selected](images/selected.png)
 
-### Finished jobs
+### History
+
+**History** keeps jobs that finished, failed, were deleted or were moved.
 
 **Print again** sends the job once more. It is offered while CUPS still has the file.
 
-![Finished jobs](images/finished.png)
+![History](images/finished.png)
 
 ### Info
 
 **View > Info** shows the selected job, or the printer with its supply levels, location and address.
 
-**Print test page**, on the printer's page of Info, sends the system's test page as an ordinary job.
-It is shown when the computer has that page.
+**Print test page**, on the printer's page of Info, prints one sheet that shows how the printer is doing.
+
+- On it: color bars (color printers), grays, fine lines and small text, rulers, and tips.
+- It fits the paper set for the printer. Small paper and labels get the name, grays and a ruler.
+- The ruler is true to size: lay your own on it.
+- The frame follows the edges the printer can print to.
 
 ![Job info](images/jobinfo.png)
+
+## Envelopes
+
+![Print envelope](images/envelope.png)
+
+**File > Print envelope…**, or right-click Pressman's icon and choose **Print envelope**.
+
+- Type or paste the address in **To**. A name offers addresses from your contacts.
+- The picture shows the envelope as it will print.
+- The first time, a test sheet shows how envelopes go into that printer.
+- **Print** first shows how to put the envelope in; **Print** there sends it.
+- **Other slot** changes where envelopes go: the back, the front slot or the paper tray.
+- Your contacts are only read.
 
 ## The panel applet
 
 To add it: open COSMIC Settings, then Desktop, Panel, Configure panel applets. Click **Add applet**
-and add **Print Queue**.
+and add **Pressman**.
 
 ![The popup](images/applet.png)
 
@@ -94,8 +135,18 @@ and add **Print Queue**.
 - The popup holds, releases and deletes jobs, and pauses printers.
 - A click on a job's page picture previews it.
 - **Open queue** opens the window.
-- **Add or remove printers…** adds and removes printers.
 - Escape closes the popup.
+
+## While something prints
+
+With the panel applet added, a small window opens by the panel while your own jobs print.
+
+- It shows each job with its pages, and pauses or deletes it.
+- It never takes the keyboard.
+- It closes by itself after the last job, or when you close it.
+- It stays open when a printer needs you or a job cannot be printed.
+- It does not open while a window of Pressman is in use.
+- To turn it off: **Settings**, **Show a small window while printing**.
 
 ## Notifications
 
@@ -134,7 +185,7 @@ Your own jobs show their first page and number of pages.
 
 - **Other job**: the server does not give you the job's name.
 - A server administrator sees the names, but never the page pictures.
-- **Not allowed**: the server refused. Print Queue does not ask for a password.
+- **Not allowed**: the server refused. Pressman does not ask for a password.
 
 ## Other print servers
 
@@ -147,10 +198,12 @@ The `CUPS_SERVER` variable chooses a server other than the local one. The connec
 
 ## What is kept
 
-- Settings: `~/.config/cosmic-ext-print-queue/settings.json`.
-- `~/.local/state/cosmic-ext-print-queue/`: deletions not yet final, and notifications already sent.
+- Settings: `~/.config/cosmic-ext-pressman/settings.json`.
+- Envelope addresses, and how each printer takes envelopes: `envelope.json` beside it.
+- The first start takes these over from the `cosmic-ext-print-queue` folders, which are left as they are.
+- `~/.local/state/cosmic-ext-pressman/`: deletions not yet final, and notifications already sent.
   They hold job numbers and printer names, never job titles.
-- `$XDG_RUNTIME_DIR/cosmic-ext-print-queue/`: copies of documents you look at, readable only by you.
+- `$XDG_RUNTIME_DIR/cosmic-ext-pressman/`: copies of documents you look at, readable only by you.
   A copy is named after the job's title. A previewed copy goes when the preview closes.
   An opened one stays, is used again when the job is opened again, and is removed at a later start
   once it is an hour old. No copy is made that would take more than half of the free room there.

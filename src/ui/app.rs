@@ -20,18 +20,24 @@ use cosmic::{Application, ApplicationExt, Element, widget};
 use cosmic_ext_parts::drawer as side;
 use cosmic_ext_parts::feedback::feedback_link;
 use cosmic_ext_parts::menus::Menus;
-use print_queue_core::{Bus, Client, Error, Job, Journal, Update, job_controls};
+use pressman_core::{Bus, Client, Error, Job, Journal, Update, job_controls};
 
-use super::{drawer, layout, rows, view};
+use super::setting::SetupMessage;
+use super::{drawer, layout, rows, setting_view, view};
+use crate::following::{self, Following};
 use crate::keys::{self, Command};
 use crate::model::{Model, Move, Notice, Tab};
 use crate::pictures::Pictures;
 use crate::preview::{Key as FileKey, Preview};
 use crate::settings::{Icon, Settings};
+use crate::setup::Setting;
+use crate::setup_worker::Setter;
 use crate::viewer::{self, Viewer};
 use crate::worker::{Act, Asked, Reply, Worker};
-use crate::{PRINTER_SETTINGS, TEST_PAGE, UNDO_FOR, clock, fl, launch, on_path};
+use crate::{UNDO_FOR, fl, launch};
 
+/// What a toast's button sends.
+pub(super) type ToastAction = Box<dyn Fn(ToastId) -> Message>;
 /// How long a failure is said.
 const SAY_FOR: Duration = Duration::from_secs(5);
 /// How long it is said that a document is on its way, at most.
@@ -103,11 +109,13 @@ pub enum Message {
     Delete(i32),
     Pause,
     Resume,
-    PrinterSettings,
+    Setup(SetupMessage),
     /// Opens the desktop's page for the panel's applets.
     AddToPanel,
     /// The window has the keyboard again.
     Focused,
+    Unfocused,
+    SmallWindow(bool),
     /// Asks the print server again, ahead of the watcher's own next try.
     LookAgain,
     PrintTestPage,
@@ -193,16 +201,19 @@ pub struct App {
     /// The applet is in no panel, so there is no icon and no notification.
     pub not_in_panel: bool,
     pub model: Model,
-    worker: Worker,
+    pub(super) worker: Worker,
+    pub(super) setter: Setter,
+    pub(super) setting: Setting,
     /// The keys as the menu bar prints them.
     pub menu_keys: HashMap<KeyBind, MenuAction>,
     pub(super) menus: Menus<Message>,
-    pub has_test_page: bool,
     toasts: Toasts<Message>,
     /// Counts what was said, so that the timer of an earlier toast does not end a later one.
     said: u64,
     /// The rows last written to the log.
     logged: String,
+    /// Set while the server cannot be read, so that its return is logged.
+    server_lost: bool,
     modifiers: Modifiers,
     pub pointer: Point,
     pub over_list: bool,
@@ -213,6 +224,8 @@ pub struct App {
     cursor_y: f32,
     /// Where the list is in the window and how far it is scrolled, once it is longer than that.
     list_at: Option<(Rectangle, f32)>,
+    /// Tells the applet that this window is in use.
+    following: Following,
 }
 
 fn activate<T: Copy + PartialEq + 'static>(model: &mut SingleSelectModel, wanted: T) {
@@ -227,7 +240,7 @@ fn about() -> cosmic::widget::about::About {
     cosmic::widget::about::About::default()
         .name(crate::APP_NAME)
         .icon(widget::icon::from_svg_bytes(
-            include_bytes!("../../res/dev.kuiperbelt.PrintQueue.svg").as_slice(),
+            include_bytes!("../../res/dev.kuiperbelt.Pressman.svg").as_slice(),
         ))
         // The developer name in the metainfo file.
         .author("Preston Brown")
@@ -239,7 +252,7 @@ fn about() -> cosmic::widget::about::About {
             (fl!("about-repository"), repository.to_owned()),
             (
                 fl!("about-feedback"),
-                feedback_link("print-queue", env!("CARGO_PKG_VERSION")),
+                feedback_link("pressman", env!("CARGO_PKG_VERSION")),
             ),
         ])
 }
@@ -286,7 +299,13 @@ impl Application for App {
         let settings = Settings::load(&flags.settings);
         let tabs = segmented_button::Model::builder()
             .insert(|b| b.text(fl!("queue")).data(Tab::Queue).activate())
-            .insert(|b| b.text(fl!("finished")).data(Tab::Finished))
+            // The no-break space is room for the "y": the selected, bold label is cut at its
+            // last letter's advance, which the letter reaches past.
+            .insert(|b| {
+                b.text(format!("{}\u{a0}", fl!("history")))
+                    .data(Tab::Finished)
+            })
+            .insert(|b| b.text(fl!("setup")).data(Tab::Setup))
             .build();
         let mut icon_choice = segmented_button::Model::builder()
             .insert(|b| {
@@ -298,6 +317,14 @@ impl Application for App {
         activate(&mut icon_choice, settings.icon);
         let (pictures, previews) = Pictures::start(flags.client.clone(), Message::Previewed);
         let (viewer, viewed) = Viewer::start(flags.client.clone(), Message::Viewer);
+        let (heard, answers) = mpsc::unbounded();
+        let setter = Setter::start(flags.client.clone(), flags.bus.clone(), move |reply| {
+            let _ = heard.unbounded_send(reply);
+        });
+        let answers = Task::run(
+            answers.map(|reply| Message::Setup(SetupMessage::Reply(Box::new(reply)))),
+            cosmic::Action::App,
+        );
         let (send, receive) = mpsc::unbounded();
         let worker = Worker::start(flags.client, flags.journal, flags.bus, move |reply| {
             let _ = send.unbounded_send(reply);
@@ -308,7 +335,7 @@ impl Application for App {
             }),
             cosmic::Action::App,
         );
-        let (menus, menu_actions) = Menus::new("print-queue-menu");
+        let (menus, menu_actions) = Menus::new("pressman-menu");
         let mut app = App {
             core,
             window_w: 920.0,
@@ -325,12 +352,14 @@ impl Application for App {
             not_in_panel: false,
             model: Model::default(),
             worker,
+            setter,
+            setting: Setting::default(),
             menu_keys,
             menus,
-            has_test_page: std::path::Path::new(TEST_PAGE).is_file(),
             toasts: Toasts::new(Message::ToastClose),
             said: 0,
             logged: String::new(),
+            server_lost: false,
             modifiers: Modifiers::empty(),
             pointer: Point::ORIGIN,
             over_list: false,
@@ -339,6 +368,7 @@ impl Application for App {
             list_id: widget::Id::new("list"),
             cursor_y: 0.0,
             list_at: None,
+            following: Following::new(following::WINDOW),
         };
         if let Some(printer) = &flags.printer {
             app.model.pick(printer);
@@ -351,10 +381,10 @@ impl Application for App {
             Some(id) => app.set_window_title(crate::APP_NAME.into(), id),
             None => Task::none(),
         };
-        say!("{} started", clock());
+        cosmic_ext_log::debug!("ready", "started");
         (
             app,
-            Task::batch([menu_actions, title, replies, previews, viewed]),
+            Task::batch([menu_actions, title, replies, answers, previews, viewed]),
         )
     }
 
@@ -363,9 +393,10 @@ impl Application for App {
         let dragging = self.drag.as_ref().is_some_and(|d| d.active);
         self.model
             .keep_places(self.over_list || self.menu.is_some() || dragging);
+        let followed = self.follow_setup();
         self.log_rows();
         self.read_files();
-        task
+        Task::batch([task, followed])
     }
 
     fn on_window_resize(&mut self, id: window::Id, width: f32, _height: f32) {
@@ -393,6 +424,7 @@ impl Application for App {
         let events = event::listen_with(|event, status, _| match event {
             Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
             Event::Window(window::Event::Focused) => Some(Message::Focused),
+            Event::Window(window::Event::Unfocused) => Some(Message::Unfocused),
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 Some(Message::Released)
             }
@@ -436,6 +468,10 @@ impl Application for App {
         view::header_center(self)
     }
 
+    fn dialog(&self) -> Option<Element<'_, Message>> {
+        setting_view::question(self)
+    }
+
     fn view(&self) -> Element<'_, Message> {
         let content = toaster::toaster(&self.toasts, view::content(self));
         side::with(content, self.drawer_panel(), self.drawer_place())
@@ -443,9 +479,9 @@ impl Application for App {
 }
 
 impl App {
-    /// Whether the list of printers is beside the jobs; one printer needs none.
+    /// Whether the list of printers is beside the page; one printer needs none, but for adding another.
     pub(super) fn printers_listed(&self) -> bool {
-        self.model.printers.len() > 1
+        self.model.printers.len() > 1 || self.adding_printers()
     }
 
     fn drawer_place(&self) -> side::Place {
@@ -467,11 +503,11 @@ impl App {
         Some(match self.drawer? {
             Drawer::Job(_) => {
                 let job = self.drawer_job.as_ref()?;
-                drawn(drawer::job(self, job)).title(print_queue_core::words::job_title(job))
+                drawn(drawer::job(self, job)).title(crate::words::job_title(job))
             }
             Drawer::Printer => {
                 let printer = self.model.printer()?;
-                drawn(drawer::printer(self, printer)).title(printer.title.clone())
+                drawn(drawer::printer(printer)).title(printer.title.clone())
             }
             Drawer::Settings => drawn(drawer::settings(self)).title(fl!("settings-title")),
             Drawer::Shortcuts => drawn(drawer::shortcuts()).title(fl!("shortcuts-title")),
@@ -528,7 +564,7 @@ impl App {
             return String::new();
         }
         if self.model.tab() == Tab::Finished {
-            return fl!("finished-count", count = jobs.len());
+            return fl!("jobs", count = jobs.len());
         }
         let mut words = if selected.len() < 2 {
             fl!("jobs", count = jobs.len())
@@ -552,7 +588,7 @@ impl App {
             .map(|r| format!("{}{}", if r.gone { "-" } else { "" }, r.job.id));
         let rows = rows.collect::<Vec<_>>().join(",");
         if rows != self.logged {
-            say!("{} rows {rows}", clock());
+            cosmic_ext_log::debug!("rows", "rows {rows}");
             self.logged = rows;
         }
     }
@@ -564,7 +600,7 @@ impl App {
 
     fn save_settings(&self) {
         if let Err(e) = self.settings.save(&self.settings_folder) {
-            say!("{} the settings were not saved: {}", clock(), e.kind());
+            cosmic_ext_log::error!("save-failed", "The settings were not saved: {}", e.kind());
         }
     }
 
@@ -586,7 +622,7 @@ impl App {
         }
     }
 
-    fn close_drawer(&mut self) {
+    pub(super) fn close_drawer(&mut self) {
         self.drawer = None;
     }
 
@@ -605,7 +641,7 @@ impl App {
     /// The selected jobs that have a control.
     pub(super) fn selected_that(
         &self,
-        has: impl Fn(print_queue_core::JobControls) -> bool,
+        has: impl Fn(pressman_core::JobControls) -> bool,
     ) -> Vec<i32> {
         let Some(printer) = self.model.printer() else {
             return Vec::new();
@@ -631,9 +667,11 @@ impl App {
             Command::Delete => !self.selected_that(|c| c.delete).is_empty(),
             Command::Undo => self.model.notice().is_some(),
             Command::Info => self.model.printer().is_some(),
-            Command::PrinterSettings => true,
+            Command::AddPrinter => self.model.link == crate::model::Link::Up,
+            Command::PrintEnvelope => true,
+            Command::ShowSetup => self.model.printer().is_some(),
             Command::PauseResume => self.model.printer().is_some_and(|p| {
-                let can = print_queue_core::printer_controls(p);
+                let can = pressman_core::printer_controls(p);
                 can.pause || can.resume
             }),
             Command::NextPrinter => self.model.printers.len() > 1,
@@ -646,7 +684,7 @@ impl App {
         }
     }
 
-    fn show_tab(&mut self, tab: Tab) -> Task<Message> {
+    pub(super) fn show_tab(&mut self, tab: Tab) -> Task<Message> {
         let entity = self
             .tabs
             .iter()
@@ -710,7 +748,7 @@ impl App {
     fn follow_drag(&mut self) {
         if let Some((bounds, scrolled)) = self.list_at {
             // Held inside the list, so that the row in the hand stays in sight.
-            let half = rows::ROW / 2.0;
+            let half = rows::row_height() / 2.0;
             let inside = (self.cursor_y - bounds.y)
                 .min(bounds.height - half)
                 .max(half);
@@ -755,7 +793,13 @@ impl App {
 
     fn reply(&mut self, reply: Reply) -> Task<Message> {
         match reply {
+            Reply::Usual(printers) => {
+                self.model.set_usual(printers);
+            }
             Reply::Update(Update::Now(snapshot)) => {
+                if std::mem::take(&mut self.server_lost) {
+                    cosmic_ext_log::info!("server-back", "The print server answers again");
+                }
                 self.model.update(snapshot);
                 if self.model.wants_finished() {
                     self.worker.ask(Act::ReadFinished);
@@ -763,7 +807,13 @@ impl App {
                 self.follow_drawer();
             }
             Reply::Update(Update::Lost(e)) => {
-                say!("{} {e}", clock());
+                if !std::mem::replace(&mut self.server_lost, true) {
+                    cosmic_ext_log::warning!(
+                        "server-lost",
+                        "The print server cannot be read: {}",
+                        e.for_log()
+                    );
+                }
                 self.model.lost();
             }
             Reply::Finished(jobs) => {
@@ -811,16 +861,42 @@ impl App {
 
     /// Takes down the toast there is, and puts up this one. While a deletion can still be
     /// taken back, whatever is said instead keeps offering that.
-    fn say(&mut self, words: String, action: Option<String>, stay: Duration) -> Task<Message> {
+    pub(super) fn say(
+        &mut self,
+        words: String,
+        action: Option<String>,
+        stay: Duration,
+    ) -> Task<Message> {
+        let action = action.map(|words| (words, Box::new(Message::ToastUndo) as _));
+        self.say_with(words, action, stay)
+    }
+
+    pub(super) fn say_with(
+        &mut self,
+        words: String,
+        action: Option<(String, ToastAction)>,
+        stay: Duration,
+    ) -> Task<Message> {
+        let undo = self.model.notice().is_some();
         let (action, stay) = match action {
-            None if self.model.notice().is_some() => (Some(fl!("undo")), UNDO_FOR),
+            Some((words, message)) if undo && words == fl!("undo") => {
+                (Some((words, message)), stay)
+            }
+            Some((words, message)) if undo && words == fl!("start-over") => {
+                (Some((words, message)), stay)
+            }
+            _ if undo => (
+                Some((fl!("undo"), Box::new(Message::ToastUndo) as _)),
+                UNDO_FOR,
+            ),
             action => (action, stay),
         };
+        let action: Option<(String, ToastAction)> = action;
         self.toasts = Toasts::new(Message::ToastClose);
         self.said += 1;
         let mut toast = Toast::new(words).duration(stay);
-        if let Some(action) = action {
-            toast = toast.action(action, Message::ToastUndo);
+        if let Some((words, message)) = action {
+            toast = toast.action(words, message);
         }
         let said = self.said;
         self.toasts.push(toast).map(move |message| {
@@ -829,6 +905,10 @@ impl App {
                 other => other,
             })
         })
+    }
+
+    pub(super) fn dismiss(&mut self, id: ToastId) {
+        self.toasts.remove(id);
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
@@ -850,8 +930,10 @@ impl App {
             Message::Printer(name) => {
                 self.menu = None;
                 self.drag = None;
+                let left = self.leave_name();
+                self.close_add();
                 self.model.pick(&name);
-                Task::none()
+                left
             }
             Message::Hold(id) => self.ask(Act::Hold(vec![id])),
             Message::Release(id) => self.ask(Act::Release(vec![id])),
@@ -862,6 +944,8 @@ impl App {
             }
             Message::Tab(entity) => {
                 self.tabs.activate(entity);
+                let _ = self.leave_name();
+                self.close_add();
                 self.menu = None;
                 self.drag = None;
                 if let Some(&tab) = self.tabs.data::<Tab>(entity) {
@@ -878,6 +962,11 @@ impl App {
                     self.settings.icon = icon;
                     self.save_settings();
                 }
+                Task::none()
+            }
+            Message::SmallWindow(on) => {
+                self.settings.small_window = on;
+                self.save_settings();
                 Task::none()
             }
             Message::Notify(on) => {
@@ -898,7 +987,11 @@ impl App {
                     Ok(mut child) => {
                         std::thread::spawn(move || child.wait());
                     }
-                    Err(e) => say!("{} no browser: {}", clock(), e.kind()),
+                    Err(e) => cosmic_ext_log::error!(
+                        "browser-failed",
+                        "No browser was started: {}",
+                        e.kind()
+                    ),
                 }
                 Task::none()
             }
@@ -911,28 +1004,30 @@ impl App {
                 None => Task::none(),
             },
             Message::PrintTestPage => {
+                let sent = self.say(fl!("test-page-sent"), None, SAY_FOR);
                 let Some(name) = self.model.printer().map(|p| p.name.clone()) else {
                     return Task::none();
                 };
                 match self.model.test_page(&name, std::time::Instant::now()) {
-                    Some(act) => self.ask(act),
+                    Some(act) => {
+                        self.worker.ask(act);
+                        sent
+                    }
                     None => Task::none(),
                 }
             }
-            Message::PrinterSettings => {
-                // Looked up at each press: the package may have been installed since.
-                if !on_path(PRINTER_SETTINGS) {
-                    return self.say(fl!("printer-program-missing"), None, SAY_FOR);
-                }
-                launch::printer_settings(None);
-                Task::none()
-            }
+            Message::Setup(message) => self.setup_message(message),
             Message::AddToPanel => {
                 launch::panel_settings();
                 Task::none()
             }
             Message::LookAgain => self.ask(Act::Look),
+            Message::Unfocused => {
+                self.following.hold(false);
+                Task::none()
+            }
             Message::Focused => {
+                self.following.hold(true);
                 self.look_at_panel();
                 Task::none()
             }
@@ -1068,6 +1163,7 @@ impl App {
                 self.ask(Act::Release(ids))
             }
             Message::Quit => {
+                let _ = self.leave_name();
                 self.viewer.quit();
                 self.worker.quit();
                 cosmic::iced::exit()
@@ -1136,7 +1232,7 @@ impl App {
                 // A page is what is in sight less one row, which stays to read on from. A list
                 // that has nothing to scroll is one page.
                 let page = self.list_at.map_or(self.model.rows.len(), |(bounds, _)| {
-                    ((bounds.height / rows::ROW) as usize).saturating_sub(1)
+                    ((bounds.height / rows::row_height()) as usize).saturating_sub(1)
                 });
                 let page = isize::try_from(page.max(2)).unwrap_or(isize::MAX);
                 let by = match command {
@@ -1175,7 +1271,7 @@ impl App {
                 let Some(printer) = self.model.printer() else {
                     return Task::none();
                 };
-                let can = print_queue_core::printer_controls(printer);
+                let can = pressman_core::printer_controls(printer);
                 if can.resume {
                     self.update(Message::Resume)
                 } else if can.pause {
@@ -1209,7 +1305,13 @@ impl App {
                 self.toggle_drawer(drawer);
                 Task::none()
             }
-            Command::PrinterSettings => self.update(Message::PrinterSettings),
+            Command::ShowSetup => self.show_tab(Tab::Setup),
+            Command::AddPrinter => self.setup_message(SetupMessage::OpenAdd),
+            Command::PrintEnvelope => {
+                let printer = self.model.printer().map(|p| p.name.as_str());
+                launch::envelope(printer, None);
+                Task::none()
+            }
             Command::Settings => {
                 self.look_at_panel();
                 self.toggle_drawer(Drawer::Settings);
@@ -1235,6 +1337,21 @@ impl App {
     ) -> Task<Message> {
         if key == Key::Named(Named::Escape) {
             return self.escape(captured);
+        }
+        // The question before a removal has its own buttons.
+        if self.setting.removal.is_some() {
+            return Task::none();
+        }
+        if self.setting.choosing.is_some() {
+            return match key {
+                Key::Named(Named::ArrowDown) => self.choice_step(1),
+                Key::Named(Named::ArrowUp) => self.choice_step(-1),
+                _ => Task::none(),
+            };
+        }
+        // What is typed into a field stays there.
+        if captured && (self.setting.name.is_some() || self.adding_printers()) {
+            return Task::none();
         }
         if self.menu.is_some() {
             return self.menu_key(&key);
@@ -1277,7 +1394,7 @@ impl App {
         if self.menus.escape(captured) {
             return Task::none();
         }
-        if self.menu.take().is_some() || self.drag.take().is_some() {
+        if self.menu.take().is_some() || self.drag.take().is_some() || self.escape_setup() {
             return Task::none();
         }
         if self.drawer.is_some() {

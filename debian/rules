@@ -1,6 +1,6 @@
 #!/usr/bin/make -f
 
-export DESTDIR = debian/cosmic-ext-print-queue
+export DESTDIR = debian/cosmic-ext-pressman
 export VENDOR ?= 1
 
 %:

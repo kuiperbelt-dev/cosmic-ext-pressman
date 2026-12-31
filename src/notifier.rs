@@ -8,20 +8,19 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use futures_util::StreamExt;
-use print_queue_core::words::Trouble;
-use print_queue_core::{Client, Snapshot, Which};
+use pressman_core::{Client, Snapshot, Which};
 use zbus::Variant;
 
 use crate::notify::{Note, Teller};
 use crate::settings::Settings;
-use crate::{APP_ID, APP_NAME, PRINTER_SETTINGS, clock, fl, launch, on_path};
+use crate::{APP_ID, APP_NAME, fl, launch};
 
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
 
 /// The notifications that can still be clicked, with their printers, and the activation token
 /// each was given.
-type Shown = Arc<Mutex<HashMap<u32, (String, Option<String>)>>>;
+type Clickable = Arc<Mutex<HashMap<u32, (String, Option<String>)>>>;
 
 /// The body may be read as markup.
 fn plain(text: &str) -> String {
@@ -32,40 +31,27 @@ fn plain(text: &str) -> String {
 
 /// Its summary, body and buttons. "default" is the click on the notification itself.
 fn parts(note: &Note) -> (String, String, Vec<String>, &str) {
-    let (printer, title, summary, settings) = match note {
+    let (printer, title, summary) = match note {
         Note::Trouble {
             printer,
             title,
             trouble,
-        } => (
-            printer,
-            title,
-            trouble.text().to_string(),
-            *trouble == Trouble::FilterMissing && on_path(PRINTER_SETTINGS),
-        ),
-        Note::Finished { printer, title } => (printer, title, fl!("note-finished"), false),
+        } => (printer, title, crate::words::trouble(*trouble)),
+        Note::Finished { printer, title } => (printer, title, fl!("note-finished")),
         Note::Failed {
             printer,
             title,
             job,
-        } => (
-            printer,
-            title,
-            fl!("note-failed", title = job.as_str()),
-            false,
-        ),
+        } => (printer, title, fl!("note-failed", title = job.as_str())),
     };
-    let button = if settings {
-        ["settings".to_string(), fl!("add-remove-printers")]
-    } else {
-        ["open".to_string(), fl!("open-queue")]
-    };
-    let mut actions = vec!["default".to_string(), fl!("open-queue")];
-    actions.extend(button);
+    let actions = ["default", "open"]
+        .into_iter()
+        .flat_map(|key| [key.to_string(), fl!("open-queue")])
+        .collect();
     (summary, plain(title), actions, printer)
 }
 
-async fn send(connection: &zbus::Connection, note: &Note, shown: &Shown) -> zbus::Result<()> {
+async fn send(connection: &zbus::Connection, note: &Note, shown: &Clickable) -> zbus::Result<()> {
     let (summary, body, actions, printer) = parts(note);
     let hints = HashMap::from([("desktop-entry", Variant::from(APP_ID))]);
     let reply = connection
@@ -85,7 +71,7 @@ async fn send(connection: &zbus::Connection, note: &Note, shown: &Shown) -> zbus
 }
 
 /// Follows the clicks. Signals of other programs' notifications are not in `shown`.
-async fn listen(connection: zbus::Connection, shown: Shown) -> zbus::Result<()> {
+async fn listen(connection: zbus::Connection, shown: Clickable) -> zbus::Result<()> {
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .interface(NAME)
@@ -106,14 +92,10 @@ async fn listen(connection: zbus::Connection, shown: Shown) -> zbus::Result<()> 
                 }
             }
             Some("ActionInvoked") => {
-                if let Ok((id, action)) = body.deserialize::<(u32, String)>()
+                if let Ok((id, _action)) = body.deserialize::<(u32, String)>()
                     && let Some((printer, token)) = shown.remove(&id)
                 {
-                    if action == "settings" {
-                        launch::printer_settings(token.as_deref());
-                    } else {
-                        launch::queue(Some(&printer), token.as_deref());
-                    }
+                    launch::queue(Some(&printer), token.as_deref());
                 }
             }
             Some("NotificationClosed") => {
@@ -131,40 +113,76 @@ fn seconds_since_1970() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
+/// What the small window shows already, and so is not told as well.
+#[derive(Clone, Debug, Default)]
+pub struct Shown {
+    /// The end of the last job.
+    pub finished: bool,
+    /// The printers whose trouble is on screen.
+    pub troubles: Vec<String>,
+}
+
+impl Shown {
+    fn has(&self, note: &Note) -> bool {
+        match note {
+            Note::Finished { .. } => self.finished,
+            Note::Trouble { printer, .. } => self.troubles.contains(printer),
+            Note::Failed { .. } => false,
+        }
+    }
+}
+
 /// Takes each reading of the server, and says what is due.
 #[derive(Clone)]
-pub struct Notifier(Sender<Snapshot>);
+pub struct Notifier(Sender<(Snapshot, Shown)>);
 
 impl Notifier {
     /// `state` is the folder of the lock and of what has been said, `settings` that of the
-    /// settings file.
-    pub fn start(client: Client, state: PathBuf, settings: PathBuf) -> Notifier {
-        let (give, readings) = mpsc::channel::<Snapshot>();
+    /// settings file. `speaks` is told after each look whether this applet is the one that shows
+    /// and tells.
+    pub fn start(
+        client: Client,
+        state: PathBuf,
+        settings: PathBuf,
+        speaks: impl Fn(bool) + Send + 'static,
+    ) -> Notifier {
+        let (give, readings) = mpsc::channel::<(Snapshot, Shown)>();
         thread::spawn(move || {
-            let connection = match zruntime::block_on(zbus::Connection::session()) {
-                Ok(connection) => connection,
-                Err(e) => {
-                    say!("{} no notifications: {e}", clock());
-                    return;
-                }
-            };
-            let shown = Shown::default();
-            let (listening, clicks) = (connection.clone(), shown.clone());
-            thread::spawn(move || {
-                if let Err(e) = zruntime::block_on(listen(listening, clicks)) {
-                    say!("{} clicks on notifications are not followed: {e}", clock());
-                }
-            });
+            let connection = zruntime::block_on(zbus::Connection::session())
+                .inspect_err(|_| {
+                    cosmic_ext_log::warning!(
+                        "no-notifications",
+                        "No notifications: the session bus did not connect"
+                    )
+                })
+                .ok();
+            let clickable = Clickable::default();
+            if let Some(connection) = &connection {
+                let (listening, clicks) = (connection.clone(), clickable.clone());
+                thread::spawn(move || {
+                    if zruntime::block_on(listen(listening, clicks)).is_err() {
+                        cosmic_ext_log::warning!(
+                            "clicks-failed",
+                            "Clicks on notifications are not followed"
+                        );
+                    }
+                });
+            }
             let mut teller = Teller::new(state);
-            while let Ok(snapshot) = readings.recv() {
+            while let Ok((snapshot, shown)) = readings.recv() {
                 let notes = teller.look(&snapshot, seconds_since_1970(), || {
                     client.jobs(Which::Finished).ok()
                 });
+                speaks(teller.speaking());
+                let Some(connection) = &connection else {
+                    continue;
+                };
                 for note in notes {
-                    let wanted = !matches!(note, Note::Finished { .. })
-                        || Settings::load(&settings).notify_finished;
-                    if wanted && let Err(e) = zruntime::block_on(send(&connection, &note, &shown)) {
-                        say!("{} a notification was not sent: {e}", clock());
+                    let wanted = !shown.has(&note)
+                        && (!matches!(note, Note::Finished { .. })
+                            || Settings::load(&settings).notify_finished);
+                    if wanted && zruntime::block_on(send(connection, &note, &clickable)).is_err() {
+                        cosmic_ext_log::warning!("notify-failed", "A notification was not sent");
                     }
                 }
             }
@@ -172,8 +190,8 @@ impl Notifier {
         Notifier(give)
     }
 
-    pub fn look(&self, snapshot: &Snapshot) {
-        // Fails only without a session bus, which has been said.
-        let _ = self.0.send(snapshot.clone());
+    pub fn look(&self, snapshot: &Snapshot, shown: Shown) {
+        // Fails only when the thread is gone.
+        let _ = self.0.send((snapshot.clone(), shown));
     }
 }

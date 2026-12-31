@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Pressman
+Comment=Panel icon with your print jobs
+Exec=cosmic-ext-pressman-applet
+Icon=dev.kuiperbelt.Pressman
+Terminal=false
+Categories=COSMIC;
+NoDisplay=true
+StartupNotify=true
+X-CosmicApplet=true
+X-CosmicHoverPopup=Auto
+X-OverflowPriority=10

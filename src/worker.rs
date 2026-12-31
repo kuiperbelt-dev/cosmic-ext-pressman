@@ -6,12 +6,16 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::Duration;
 
-use print_queue_core::{
+use pressman_core::{
     Bus, Client, Deletion, Error, Job, JobState, Journal, Timing, Update, Watcher, Which,
 };
 
 use crate::model::reorder;
-use crate::{TEST_PAGE, clock, fl};
+use crate::{fl, testpage};
+
+/// How many finished jobs are read to see where printing happened last. More than one,
+/// for the ones whose printer is gone.
+const LATELY: i32 = 20;
 
 #[derive(Debug)]
 pub enum Act {
@@ -42,7 +46,7 @@ pub enum Act {
     ReadFinished,
     /// Reads the server again. Every request ends with that; this one asks for nothing else.
     Look,
-    /// Prints the system's test page on this printer.
+    /// Prints our test page on this printer.
     TestPage(String),
     /// How many pages a job's file has.
     FilePages {
@@ -56,6 +60,9 @@ pub enum Act {
 
 #[derive(Debug)]
 pub enum Reply {
+    /// Printers to look at when none is busy, best first: those of the newest finished
+    /// jobs, then the default. Comes once, right before the first list.
+    Usual(Vec<String>),
     Update(Update),
     Finished(Vec<Job>),
     /// These jobs could not be deleted.
@@ -95,8 +102,33 @@ fn arrange(client: &Client, printer: &str, order: &[i32]) -> Result<(), Error> {
 }
 
 fn test_page(client: &Client, printer: &str) -> Result<(), Error> {
-    let page = std::fs::read(TEST_PAGE).map_err(|_| Error::Protocol("no test page file"))?;
-    client.print_pdf(printer, &fl!("test-page"), &page)
+    let printers = client.printers()?;
+    let printer = printers
+        .iter()
+        .find(|p| p.name == printer)
+        .ok_or(Error::NotFound)?;
+    let (document, ticket) = testpage::job(client, printer)?;
+    client
+        .print_exact(&printer.name, &fl!("test-page"), &document, &ticket)
+        .map(drop)
+}
+
+/// See [`Reply::Usual`]. A server that keeps no history leaves the default.
+fn usual(client: &Client) -> Vec<String> {
+    let lately = client.newest_finished(LATELY).unwrap_or_else(|e| {
+        cosmic_ext_log::debug!(
+            "history-unread",
+            "Finished jobs were not read: {}",
+            e.for_log()
+        );
+        Vec::new()
+    });
+    let default = client.default_printer().ok().flatten();
+    lately
+        .into_iter()
+        .map(|j| j.printer)
+        .chain(default)
+        .collect()
 }
 
 /// Asks the worker. Dropping every handle ends it, leaving deletions for the next start.
@@ -118,28 +150,50 @@ impl Worker {
                 Ok(done) => {
                     for recovered in done {
                         if let Err(e) = recovered.result {
-                            say!("{} a deletion left over failed: {e}", clock());
+                            cosmic_ext_log::error!(
+                                "delete-failed",
+                                "A deletion left over failed: {}",
+                                e.for_log()
+                            );
                         }
                     }
                 }
-                Err(e) => say!("{} deletions left over were not read: {e}", clock()),
+                Err(e) => cosmic_ext_log::warning!(
+                    "journal-unread",
+                    "Deletions left over were not read: {}",
+                    e.for_log()
+                ),
             }
             let updates = reply.clone();
+            let reader = client.clone();
+            let mut first = true;
             let watcher = Watcher::start_noting(
                 client.clone(),
                 bus,
                 Timing::default(),
-                |line| say!("{} {line}", clock()),
-                move |update| updates(Reply::Update(update)),
+                |line| cosmic_ext_log::debug!("page-count", "{line}"),
+                move |update| {
+                    // Read here, so that the first list already opens on the right printer.
+                    if first && matches!(update, Update::Now(_)) {
+                        first = false;
+                        updates(Reply::Usual(usual(&reader)));
+                    }
+                    updates(Reply::Update(update));
+                },
             );
             let mut pending: Vec<Deletion> = Vec::new();
             let refused = |asked, result: Result<(), Error>| {
                 if let Err(e) = result {
-                    say!("{} {e}", clock());
+                    cosmic_ext_log::error!(
+                        "control-failed",
+                        "A change to a job or printer failed: {}",
+                        e.for_log()
+                    );
                     reply(Reply::Failed(e, asked));
                 }
             };
             let failed = |result| refused(Asked::Other, result);
+            let mut history_lost = false;
             while let Ok(act) = receive.recv() {
                 match act {
                     Act::Hold(ids) => ids.into_iter().for_each(|id| failed(client.hold(id))),
@@ -186,9 +240,25 @@ impl Worker {
                         .into_iter()
                         .for_each(|id| refused(Asked::Move, client.move_to(id, &to))),
                     Act::ReadFinished => match client.jobs(Which::Finished) {
-                        Ok(jobs) => reply(Reply::Finished(jobs)),
+                        Ok(jobs) => {
+                            if std::mem::take(&mut history_lost) {
+                                cosmic_ext_log::info!(
+                                    "history-back",
+                                    "Finished jobs are read again"
+                                );
+                            }
+                            reply(Reply::Finished(jobs));
+                        }
                         // The watcher says that the server is gone.
-                        Err(e) => say!("{} finished jobs were not read: {e}", clock()),
+                        Err(e) => {
+                            if !std::mem::replace(&mut history_lost, true) {
+                                cosmic_ext_log::warning!(
+                                    "history-unread",
+                                    "Finished jobs were not read: {}",
+                                    e.for_log()
+                                );
+                            }
+                        }
                     },
                     Act::Look => {}
                     Act::TestPage(printer) => failed(test_page(&client, &printer)),

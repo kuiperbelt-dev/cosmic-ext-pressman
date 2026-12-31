@@ -9,9 +9,8 @@ use cosmic::iced::futures::channel::mpsc;
 use cosmic::iced::{ContentFit, Length};
 use cosmic::widget::image::Handle;
 use cosmic::{Element, widget};
-use print_queue_core::{Client, Job, JobState};
+use pressman_core::{Client, Job, JobState};
 
-use crate::clock;
 use crate::preview::{Key, Preview, Previewer};
 use crate::ui::rows;
 
@@ -68,16 +67,16 @@ impl Pictures {
     }
 
     pub fn read(&mut self, key: Key, preview: &Preview) {
-        say!(
-            "{} job {} read: {} pages, {}",
-            clock(),
+        cosmic_ext_log::debug!(
+            "job-read",
+            "Job {} read: {} pages, {}",
             key.0,
             preview.pages.map_or("unknown".into(), |p| p.to_string()),
             if preview.picture.is_some() {
                 "picture"
             } else {
                 "no picture"
-            },
+            }
         );
         let picture = preview
             .picture
@@ -131,7 +130,7 @@ impl Pictures {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use print_queue_core::Server;
+    use pressman_core::Server;
 
     #[test]
     fn only_the_files_of_ones_own_jobs_are_asked_for() {

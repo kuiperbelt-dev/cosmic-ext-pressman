@@ -15,10 +15,8 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use print_queue_core::Client;
+use pressman_core::Client;
 use rustix::process::{Pid, Signal, kill_process_group};
-
-use crate::clock;
 
 /// The longer side of a picture, in pixels.
 const SIDE: u32 = 280;
@@ -205,10 +203,15 @@ impl Previewer {
         let (send, receive) = mpsc::channel::<Key>();
         thread::spawn(move || {
             for key in receive {
-                let found = match client.document_of(key.0, key.1, print_queue_core::MAX_BODY) {
+                let found = match client.document_of(key.0, key.1, pressman_core::MAX_BODY) {
                     Ok(bytes) => preview(&bytes),
                     Err(e) => {
-                        say!("{} no file of job {}: {e}", clock(), key.0);
+                        cosmic_ext_log::debug!(
+                            "no-file",
+                            "Job {}: no file: {}",
+                            key.0,
+                            e.for_log()
+                        );
                         Preview::default()
                     }
                 };

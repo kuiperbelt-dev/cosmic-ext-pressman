@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use print_queue_core::Job;
+use pressman_core::Job;
 
 use crate::fl;
 use crate::preview::Key;
@@ -230,7 +230,7 @@ fn maker(folder: &Path) -> Option<u32> {
 impl Store {
     pub fn new(runtime: &Path) -> Store {
         Store {
-            root: runtime.join("cosmic-ext-print-queue"),
+            root: runtime.join("cosmic-ext-pressman"),
             made: AtomicU64::new(0),
             free,
         }

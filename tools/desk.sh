@@ -4,7 +4,7 @@
 export VDESK_NAME=${VDESK_NAME:-print-window}
 SIZE_W=${SIZE_W:-920}
 SIZE_H=${SIZE_H:-600}
-BIN=${BIN:-$REPO/target/debug/cosmic-ext-print-queue}
+BIN=${BIN:-$REPO/target/debug/cosmic-ext-pressman}
 RIG=""
 APP_PID=""
 
@@ -136,7 +136,7 @@ stop_app() {
     APP_PID=""
 }
 
-APPLET=${APPLET:-$REPO/target/debug/cosmic-ext-print-queue-applet}
+APPLET=${APPLET:-$REPO/target/debug/cosmic-ext-pressman-applet}
 APPLET_PID=""
 
 # The applet, run as the panel runs it: its icon in a surface of its own.

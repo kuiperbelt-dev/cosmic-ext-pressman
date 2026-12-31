@@ -1,4 +1,4 @@
-//! The two settings. The window writes them; the panel applet reads them.
+//! The settings. The window writes them; the panel applet reads them.
 
 use std::fs;
 use std::io;
@@ -21,6 +21,8 @@ pub enum Icon {
 pub struct Settings {
     pub icon: Icon,
     pub notify_finished: bool,
+    /// A small window opens by itself while the person's jobs print.
+    pub small_window: bool,
 }
 
 impl Default for Settings {
@@ -28,6 +30,7 @@ impl Default for Settings {
         Settings {
             icon: Icon::default(),
             notify_finished: true,
+            small_window: true,
         }
     }
 }
@@ -42,7 +45,7 @@ impl Settings {
         };
         let config =
             absolute("XDG_CONFIG_HOME").or_else(|| absolute("HOME").map(|h| h.join(".config")))?;
-        Some(config.join("cosmic-ext-print-queue"))
+        Some(config.join("cosmic-ext-pressman"))
     }
 
     /// The defaults when there is no file or it cannot be read.
@@ -74,6 +77,7 @@ mod tests {
         let changed = Settings {
             icon: Icon::Always,
             notify_finished: false,
+            small_window: false,
         };
         changed.save(&folder.path().join("new")).unwrap();
         assert_eq!(Settings::load(&folder.path().join("new")), changed);

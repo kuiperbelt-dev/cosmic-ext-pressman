@@ -4,6 +4,8 @@ use cosmic::iced::{Border, Color, Length};
 use cosmic::widget::{self, container};
 use cosmic::{Element, Theme, theme};
 
+use crate::model::Bar;
+
 fn faded(color: impl Into<Color>, alpha: f32) -> Color {
     let mut color = color.into();
     color.a = alpha;
@@ -139,6 +141,19 @@ pub fn lifted<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
         .into()
 }
 
+/// The side of a stock icon button, which its empty place keeps.
+pub fn icon_side() -> f32 {
+    16.0 + 2.0 * f32::from(theme::spacing().space_xxs)
+}
+
+/// The padding above and below one line of text in a button of our own, which keeps it at least
+/// as high as a stock button.
+pub fn line_padding() -> f32 {
+    let sp = theme::spacing();
+    let line = 21.0;
+    f32::from(sp.space_xxs).max((f32::from(sp.space_l) - line) / 2.0)
+}
+
 /// The hairline under a row.
 pub fn divider<'a, M: 'a>() -> Element<'a, M> {
     widget::container(widget::Space::new().height(Length::Fixed(1.0)))
@@ -207,29 +222,38 @@ pub fn page<'a, M: 'a>(
 }
 
 /// The bar of a job's progress.
-pub fn progress<'a, M: 'a>(part: f32, trouble: bool) -> Element<'a, M> {
-    let filled_part = (part.clamp(0.0, 1.0) * 1000.0).round() as u16;
-    let piece = move |portion: u16, on: bool| {
-        widget::container(widget::Space::new().height(Length::Fixed(6.0)))
-            .width(Length::FillPortion(portion.max(1)))
-            .style(move |t: &Theme| {
-                let cosmic = t.cosmic();
-                let color = match (on, trouble) {
-                    (true, false) => cosmic.accent_color().into(),
-                    (true, true) => cosmic.warning_color().into(),
-                    (false, _) => faded(cosmic.on_bg_color(), 0.15),
-                };
-                filled(color, None, cosmic.corner_radii.radius_xs)
-            })
+pub fn progress<'a, M: Clone + 'a>(bar: Bar, trouble: bool) -> Element<'a, M> {
+    match bar {
+        Bar::Part(part) => gliding(part, trouble, Length::Fill, 6.0, 0.15),
+        Bar::Moving => widget::progress_bar::indeterminate_linear()
+            .girth(6.0)
+            .into(),
+    }
+}
+
+/// A bar that glides to a new value and then stops. Its widget state holds what is on screen,
+/// so it has to be kept by job, or one job's bar glides on to the next one's.
+pub fn gliding<'a, M: Clone + 'a>(
+    part: f32,
+    trouble: bool,
+    width: Length,
+    girth: f32,
+    track: f32,
+) -> Element<'a, M> {
+    let theme = theme::active();
+    let cosmic = theme.cosmic();
+    let color = if trouble {
+        cosmic.warning_color()
+    } else {
+        cosmic.accent_color()
     };
-    let mut bar = widget::row::with_capacity(2);
-    if filled_part > 0 {
-        bar = bar.push(piece(filled_part, true));
-    }
-    if filled_part < 1000 {
-        bar = bar.push(piece(1000 - filled_part, false));
-    }
-    bar.into()
+    widget::determinate_linear(part)
+        .width(width)
+        .girth(girth)
+        .bar_color(color)
+        .track_color(faded(cosmic.on_bg_color(), track))
+        .border_radius(cosmic.corner_radii.radius_xs[0])
+        .into()
 }
 
 /// How much of a supply is left, in its own color when the printer names one.
@@ -264,6 +288,7 @@ pub fn side_button<'a, M: Clone + 'static>(
     content: impl Into<Element<'a, M>>,
     selected: bool,
     name: String,
+    beside: u16,
     on_press: M,
 ) -> Element<'a, M> {
     let sp = theme::spacing();
@@ -272,8 +297,39 @@ pub fn side_button<'a, M: Clone + 'static>(
         .class(theme::Button::ListItem(radius))
         .selected(selected)
         .name(name)
-        .padding([sp.space_xxs, sp.space_xs])
+        .padding([sp.space_xxs, beside])
         .width(Length::Fill)
         .on_press(on_press)
         .into()
+}
+
+/// The gray sign of a printer that is not set up.
+pub fn disc<'a, M: 'a>(icon: widget::icon::Handle) -> Element<'a, M> {
+    widget::container(widget::icon(icon).size(20))
+        .center(Length::Fixed(40.0))
+        .style(|t: &Theme| {
+            let cosmic = t.cosmic();
+            let mut style = filled(
+                faded(cosmic.on_bg_color(), 0.08),
+                None,
+                cosmic.corner_radii.radius_xl,
+            );
+            style.icon_color = Some(cosmic.on_bg_color().into());
+            style
+        })
+        .into()
+}
+
+/// The amber ground of something that looks wrong.
+pub fn amber<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> widget::Container<'a, M, Theme> {
+    widget::container(content)
+        .width(Length::Fill)
+        .style(|t: &Theme| {
+            let cosmic = t.cosmic();
+            filled(
+                faded(cosmic.warning_color(), 0.14),
+                Some(cosmic.on_bg_color().into()),
+                cosmic.corner_radii.radius_s,
+            )
+        })
 }

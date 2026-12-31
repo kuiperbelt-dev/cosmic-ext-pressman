@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Pressman
+GenericName=Print manager
+Comment=Printers, print jobs and envelopes
+Keywords=print;printer;printers;print queue;queue;jobs;scanner;ink;envelope;cups;
+Exec=cosmic-ext-pressman
+Icon=dev.kuiperbelt.Pressman
+Terminal=false
+Categories=Settings;HardwareSettings;Printing;
+StartupNotify=true
+StartupWMClass=dev.kuiperbelt.PrintQueue
+Actions=envelope;
+
+[Desktop Action envelope]
+Name=Print envelope
+Exec=cosmic-ext-pressman --envelope

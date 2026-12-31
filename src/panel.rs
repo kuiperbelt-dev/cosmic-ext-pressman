@@ -6,7 +6,7 @@ use std::io;
 use cosmic::cosmic_config::{Config, ConfigGet};
 use cosmic_ext_parts::new_id::{rename_applet, xdg};
 
-use crate::{APPLET_ID, APPLET_ID_BEFORE};
+use crate::{APPLET_ID, APPLET_IDS_BEFORE};
 
 const PANEL: &str = "com.system76.CosmicPanel";
 
@@ -20,14 +20,17 @@ fn among(panels: &[Applets]) -> bool {
     panels.iter().any(|(ends, middle)| {
         let ends = ends.iter().flat_map(|(a, b)| a.iter().chain(b));
         ends.chain(middle.iter().flatten())
-            .any(|applet| applet == APPLET_ID || applet == APPLET_ID_BEFORE)
+            .any(|applet| applet == APPLET_ID || APPLET_IDS_BEFORE.contains(&applet.as_str()))
     })
 }
 
-/// Puts the applet's present name in the place of its earlier one, on panel and dock.
+/// Puts the applet's present name in the place of an earlier one, on panel and dock.
 pub fn rename() -> io::Result<()> {
     let config = xdg("XDG_CONFIG_HOME", ".config").ok_or(io::ErrorKind::NotFound)?;
-    rename_applet(&config, APPLET_ID_BEFORE, APPLET_ID).map(|_| ())
+    for before in APPLET_IDS_BEFORE {
+        rename_applet(&config, before, APPLET_ID)?;
+    }
+    Ok(())
 }
 
 /// `None` where there is no COSMIC panel to ask about.

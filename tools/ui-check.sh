@@ -5,7 +5,7 @@
 #
 #   tools/ui-check.sh [SHOTDIR]
 #
-# Needs: cargo build && cargo build -p print-queue-core --example state. Exits 1 at the first
+# Needs: cargo build && cargo build -p pressman-core --example state. Exits 1 at the first
 # thing that is not as it should be.
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -13,8 +13,8 @@ SHOTS=${1:-}
 [ -z "$SHOTS" ] || mkdir -p "$SHOTS"
 source "$REPO/tools/desk.sh"
 STATE=${STATE:-$REPO/target/debug/examples/state}
-[ -x "${APPLET:-$REPO/target/debug/cosmic-ext-print-queue-applet}" ] || { echo "build first: cargo build" >&2; exit 1; }
-[ -x "$STATE" ] || fail "build first: cargo build -p print-queue-core --example state"
+[ -x "${APPLET:-$REPO/target/debug/cosmic-ext-pressman-applet}" ] || { echo "build first: cargo build" >&2; exit 1; }
+[ -x "$STATE" ] || fail "build first: cargo build -p pressman-core --example state"
 
 # The layout at 920x600: rows are 60 high, and these are their middles and buttons.
 y() { echo $((86 + 60 * $1)); }
@@ -234,20 +234,20 @@ until_true "Ctrl+W closes the window" gone
 APP_PID=""
 job_is 3 Canceled
 
-say "--- finished jobs and Print again"
+say "--- History and Print again"
 fresh
 finished
 story
 theme dark
 start_app
-click 518 24 # Finished
+click 460 24 # History
 rows_are 4,3,2,1
 pause 1.5
 picture finished
 click 828 "$(y 1)" # Print again
 until_true "job 4 is printing again" is "job 4 Pending"
 # The documents the made-up previewer and default program are given.
-docs() { echo "$RIG/app/runtime/cosmic-ext-print-queue"; }
+docs() { echo "$RIG/app/runtime/cosmic-ext-pressman"; }
 shows() { previews | grep -c '^show ' || true; }
 test_shows() { [ "$(shows)" = "$1" ]; }
 absent() { [ ! -e "$1" ]; }
@@ -310,6 +310,37 @@ until_true "Ctrl+W closes the window" gone
 APP_PID=""
 [ -e "$given" ] || fail "an opened copy went with the window"
 
+say "--- setup: add a printer, change its paper, remove it"
+fresh
+harbor=$("$REPO/tools/cups-rig.sh" device "$RIG" harbor --everywhere --model "Harbor ET-480")
+printf 'network %s "Harbor ET-480" "Harbor ET-480" "MFG:Harbor;MDL:ET-480;" ""\n' "$harbor" >"$RIG/devices"
+story
+theme dark
+start_app
+pause 1.5
+listed() { LC_ALL=C lpstat -h "$CUPS_SERVER" -v 2>/dev/null | grep -q '^device for Harbor_ET_480:'; }
+unlisted() { ! listed; }
+paper_is() { LC_ALL=C lpoptions -h "$CUPS_SERVER" -p Harbor_ET_480 | tr ' ' '\n' | grep -qx "media=$1"; }
+chord ctrl n
+pause 3
+picture add
+click 835 152 # Add
+until_true "the printer is added" listed
+pause 3
+picture added
+click 810 245 # Paper
+pause 1
+key Down # A4, under Letter
+key Return
+until_true "the paper is A4" paper_is iso_a4_210x297mm
+pause 2
+picture wrongpaper
+click 832 521 # Remove...
+pause 1
+picture remove
+click 678 333 # Remove
+until_true "the printer is removed" unlisted
+
 say "--- several printers"
 rig_up --printer "front-room=Front Room Laser" --kind front-room=laser \
     --printer "studio=Studio Photo" --kind studio=photo --printer "attic=Attic Inkjet" --kind attic=inkjet
@@ -320,11 +351,11 @@ start_app
 pause 2
 rows_are 1,2,3,4,5,6
 picture printers
-click 120 74 # the first in the sidebar: Attic Inkjet
+click 120 134 # the first printer in the sidebar: Attic Inkjet
 pause 1
 chord ctrl Tab # Front Room Laser
 rows_are 1,2,3,4,5,6
-click 120 134 # Front Room Laser
+click 120 194 # Front Room Laser
 rows_are 1,2,3,4,5,6
 
 say "--- no printers, and a server that goes away"
@@ -341,12 +372,12 @@ alive || fail "the app did not survive the server's going"
 # The applet's icon is in the middle of the desktop. With one printer and the usual queue its
 # popup has rows 56 high.
 ICON="460 300"
-row_y() { echo $((225 + 56 * ($1 - 1))); }
+row_y() { echo $((262 + 56 * ($1 - 1))); }
 ROW_HOLD=575
 ROW_TRASH=606
 ROW_UNDO=574
-PAUSE_AT="562 175"
-OPEN_QUEUE="500 532"
+PAUSE_AT="562 212"
+OPEN_QUEUE="500 569"
 icon_is() { until_true "the icon is $1" test_icon "$1"; }
 test_icon() { [ "$(applet_icon)" = "$1" ]; }
 popup_is() { until_true "the popup lists $1" test_popup "$1"; }
@@ -408,7 +439,7 @@ applet_begin
 move 450 "$(row_y 2)"
 # Rows 3 to 5, and the foot of the popup. The line between them counts the new job.
 held="360x168+280+$(($(row_y 3) - 28))"
-foot=360x88+280+505
+foot=360x58+280+540
 look "$RIG/before.png" "$held"
 look "$RIG/foot.png" $foot
 "$REPO/tools/cups-rig.sh" guard && cancel -h "$CUPS_SERVER" front-room-2
@@ -435,9 +466,27 @@ click $OPEN_QUEUE
 until_true "Open queue starts the window" test_windows 1
 wait_log " rows 1,2,3,4,5,6"
 
+say "--- small window: opens while a job prints, says that it is printed, closes"
+# small_is WHAT: the small window has been opened, or closed.
+small_is() { until_true "the small window is $1" grep -q "applet: small window $1" "$RIG/app/app.log"; }
+fresh
+theme dark
+start_applet
+job front-room "a.pdf" 2 >/dev/null
+small_is opened
+pause 2
+picture small-window
+rm "$RIG/device-busy"
+pause 2
+picture small-window-printed
+small_is closed
+
 say "--- notifications: trouble once, also with a second applet and after a restart"
 rig_up --printer "front-room=Front Room Laser" --printer "studio=Studio Photo"
 theme dark
+# The small window would show the trouble and the finish itself.
+mkdir -p "$RIG/app/config/cosmic-ext-pressman"
+echo '{"small_window":false}' >"$RIG/app/config/cosmic-ext-pressman/settings.json"
 job front-room "a.pdf" 2 >/dev/null
 job front-room "b.pdf" 1 >/dev/null
 # Of several pages: an empty tray is told at once only while more than the last sheet is to come.

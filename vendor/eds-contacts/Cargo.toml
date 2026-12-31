@@ -1,0 +1,36 @@
+[package]
+name = "eds-contacts"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[features]
+# Creating, changing and deleting cards. Without it the crate holds no code that can change an address book.
+write = []
+# The tests that need the private EDS from rig/test-eds.sh. Run them with `rig/test-eds.sh test`.
+rig = []
+
+[dependencies]
+zbus = "5"
+serde = "1"
+async-io = "2"
+async-channel = "2"
+async-executor = "1"
+futures-lite = "2"
+
+[dev-dependencies]
+# The tests cover writing.
+eds-contacts = { path = ".", features = ["write"] }
+
+[[test]]
+name = "rig"
+required-features = ["rig"]
+
+[[test]]
+name = "write_rig"
+required-features = ["rig", "write"]
+
+[[test]]
+name = "write_review"
+required-features = ["rig", "write"]

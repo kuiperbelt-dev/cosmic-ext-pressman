@@ -1,0 +1,14 @@
+[package]
+name = "cosmic-ext-devices"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Finding printers and scanners, shared by a family of COSMIC apps: asking Avahi, the region's paper"
+
+# No window parts: helpers and cores use it.
+[dependencies]
+# Avahi, over the system's bus.
+zbus = { version = "6", default-features = false, features = ["default-rt"] }
+zruntime = "0.2"
+futures-util = "0.3"

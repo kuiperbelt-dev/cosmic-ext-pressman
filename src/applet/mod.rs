@@ -3,6 +3,7 @@
 //! It works the print server through the same model and worker as the window.
 
 mod view;
+mod window;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -18,7 +19,7 @@ use cosmic::cctk::sctk::output::OutputInfo;
 use cosmic::cctk::sctk::reexports::calloop;
 use cosmic::cctk::wayland_client::Proxy;
 use cosmic::iced::core::keyboard::{Key, key::Named};
-use cosmic::iced::core::window;
+use cosmic::iced::core::window as surface;
 use cosmic::iced::event::{self, Event, PlatformSpecific, wayland};
 use cosmic::iced::futures::StreamExt;
 use cosmic::iced::futures::channel::mpsc;
@@ -26,32 +27,39 @@ use cosmic::iced::{Rectangle, Subscription, keyboard, mouse};
 use cosmic::surface::action::destroy_popup;
 use cosmic::{Element, widget};
 use notify::{RecursiveMode, Watcher as _};
-use print_queue_core::{Bus, Client, Job, Journal, Update};
+use pressman_core::{Bus, Client, Job, JobState, Journal, Snapshot, Update};
 
+use crate::following::Following;
 use crate::model::Model;
-use crate::notifier::Notifier;
+use crate::notifier::{Notifier, Shown};
 use crate::pictures::Pictures;
 use crate::popup::{Popup, second_press};
 use crate::preview::{Key as FileKey, Preview};
 use crate::settings::{self, Settings};
+use crate::small::{self, Small};
 use crate::ui::words_for;
 use crate::viewer::{self, Viewer};
 use crate::worker::{Act, Reply, Worker};
-use crate::{APPLET_ID, PRINTER_SETTINGS, UNDO_FOR, clock, fl, launch, on_path};
+use crate::{APPLET_ID, UNDO_FOR, fl, following, launch};
 
 /// Runs the applet in the panel.
 pub fn run() -> cosmic::iced::Result {
     fl::init();
     if let Err(e) = crate::panel::rename() {
-        say!(
-            "{} applet: its name in the panel was not changed: {e}",
-            clock()
+        cosmic_ext_log::warning!(
+            "panel-rename-failed",
+            "The applet's name in the panel was not changed: {}",
+            e.kind()
         );
     }
     let client = Client::from_env();
-    say!("{} applet: print server {}", clock(), client.server());
+    cosmic_ext_log::debug!(
+        "server",
+        "applet: the print server is {}",
+        client.server().reach()
+    );
     let (Some(journal), Some(settings)) = (Journal::for_user(), Settings::folder()) else {
-        say!("{} applet: no home folder for the app's own files", clock());
+        cosmic_ext_log::error!("no-home", "No home folder for the app's own files");
         std::process::exit(1);
     };
     let flags = Flags {
@@ -67,6 +75,8 @@ pub fn run() -> cosmic::iced::Result {
 const SAY_FOR: Duration = Duration::from_secs(5);
 /// How long it is said that a document is on its way, at most.
 const GETTING_FOR: Duration = Duration::from_secs(120);
+/// How often an applet that does not show the small window looks whether it now does.
+const TAKE_OVER_EVERY: Duration = Duration::from_secs(3);
 
 pub struct Flags {
     client: Client,
@@ -91,13 +101,13 @@ pub enum Message {
     Surface(cosmic::surface::Action<Message>),
     /// The panel icon was pressed, at this place.
     Open(Rectangle),
-    PopupClosed(window::Id),
+    PopupClosed(surface::Id),
     /// A screen was added or changed, with its height, or removed.
     Screen(u32, Option<i32>),
     /// The pointer came onto the popup or left it.
     Over(bool),
     /// The pointer has left a window.
-    Left(window::Id),
+    Left(surface::Id),
     Hold(i32),
     Release(i32),
     PrintAgain(i32),
@@ -108,15 +118,29 @@ pub enum Message {
     Pause(String),
     Resume(String),
     OpenQueue,
-    PrinterSettings,
     Token(TokenUpdate),
     SettingsChanged,
     Escape,
+    /// Whether this applet is the one that shows the small window and sends notifications.
+    Speaks(bool),
+    /// The popup of some panel icon opened or closed.
+    Popups,
+    /// The compositor closed a surface.
+    Gone(surface::Id),
+    /// A job has waited long enough for the small window.
+    SmallDue,
+    /// The time of the ending of this number is up.
+    SmallDone(u64),
+    /// The pointer came onto the small window or left it.
+    SmallOver(bool),
+    SmallClose,
+    SmallOpenQueue,
+    TakeOver,
 }
 
 pub struct Applet {
     core: Core,
-    popup_id: Option<window::Id>,
+    popup_id: Option<surface::Id>,
     over: bool,
     /// The height of each screen, by its id.
     screens: HashMap<u32, i32>,
@@ -131,22 +155,40 @@ pub struct Applet {
     notes: u64,
     /// The job deleted last, and when.
     deleted_at: Option<(i32, Instant)>,
-    /// The printer program was asked for and is not installed.
-    pub settings_missing: bool,
     worker: Worker,
     /// Counts deletions, so that the timer of an earlier one does not end a later one.
     deletions: u64,
     /// The only sender of notifications: the window has none.
     notifier: Option<Notifier>,
+    pub small: Small,
+    /// The surface of the small window, while it is there.
+    small_id: Option<surface::Id>,
+    small_over: bool,
+    /// Tells the applets of the other panels that the popup is open here.
+    popup_open: Following,
+    speaks: bool,
+    /// A wake for a job that is due is on its way.
+    waking: bool,
+    /// The ending a timer has been started for, and whether its time is up.
+    ending: (u64, bool),
+    /// The last reading, for an applet that has yet to take over.
+    reading: Option<Snapshot>,
+    /// Set while the server cannot be read, so that its return is logged.
+    server_lost: bool,
+    taking_over: bool,
     tokens: Option<calloop::channel::Sender<TokenRequest>>,
-    /// Held so the settings file stays watched.
-    _watch: Option<notify::RecommendedWatcher>,
+    /// Held so the files stay watched.
+    _watches: [Option<notify::RecommendedWatcher>; 2],
     /// What was last written to the log about the icon and the popup.
     logged: (String, String),
 }
 
-/// Reports writes of the settings file.
-fn watch_settings(folder: &std::path::Path) -> (Option<notify::RecommendedWatcher>, Task<Message>) {
+/// Reports writes of the file `name` in `folder` as `message`.
+fn watch(
+    folder: &std::path::Path,
+    name: &'static str,
+    message: Message,
+) -> (Option<notify::RecommendedWatcher>, Task<Message>) {
     let (send, receive) = mpsc::unbounded();
     let watched = std::fs::create_dir_all(folder)
         .map_err(notify::Error::io)
@@ -154,7 +196,7 @@ fn watch_settings(folder: &std::path::Path) -> (Option<notify::RecommendedWatche
             let mut watcher =
                 notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                     let wrote = event.is_ok_and(|e| {
-                        !e.kind.is_access() && e.paths.iter().any(|p| p.ends_with(settings::NAME))
+                        !e.kind.is_access() && e.paths.iter().any(|p| p.ends_with(name))
                     });
                     if wrote {
                         let _ = send.unbounded_send(());
@@ -163,25 +205,13 @@ fn watch_settings(folder: &std::path::Path) -> (Option<notify::RecommendedWatche
             watcher.watch(folder, RecursiveMode::NonRecursive)?;
             Ok(watcher)
         });
-    let changes = Task::run(
-        receive.map(|()| Message::SettingsChanged),
-        cosmic::Action::App,
-    );
+    let changes = Task::run(receive.map(move |()| message.clone()), cosmic::Action::App);
     match watched {
         Ok(watcher) => (Some(watcher), changes),
-        Err(e) => {
-            say!("{} applet: the settings are not watched: {e}", clock());
+        Err(_) => {
+            cosmic_ext_log::warning!("watch-failed", "applet: changes to {name} are not seen");
             (None, changes)
         }
-    }
-}
-
-/// The printer settings when `program` names them, else the queue window.
-fn launch_program(program: &str, token: Option<&str>) {
-    if program == PRINTER_SETTINGS {
-        launch::printer_settings(token);
-    } else {
-        launch::queue(None, token);
     }
 }
 
@@ -200,13 +230,27 @@ impl cosmic::Application for Applet {
     }
 
     fn init(core: Core, flags: Flags) -> (Self, Task<Message>) {
-        let (watch, changes) = watch_settings(&flags.settings);
+        let (settings_watch, changes) =
+            watch(&flags.settings, settings::NAME, Message::SettingsChanged);
+        let (popup_watch, popups) = following::folder().map_or((None, Task::none()), |folder| {
+            watch(&folder, following::POPUP, Message::Popups)
+        });
         let (pictures, previews) = Pictures::start(flags.client.clone(), Message::Previewed);
         let (viewer, viewed) = Viewer::start(flags.client.clone(), Message::Viewer);
         // The state folder of the journal of deletions holds this too.
         let state = flags.journal.folder().parent().map(PathBuf::from);
-        let notifier =
-            state.map(|state| Notifier::start(flags.client.clone(), state, flags.settings.clone()));
+        let (tell, told) = mpsc::unbounded();
+        let notifier = state.map(|state| {
+            Notifier::start(
+                flags.client.clone(),
+                state,
+                flags.settings.clone(),
+                move |speaks| {
+                    let _ = tell.unbounded_send(speaks);
+                },
+            )
+        });
+        let speaking = Task::run(told.map(Message::Speaks), cosmic::Action::App);
         let (send, receive) = mpsc::unbounded();
         let worker = Worker::start(flags.client, flags.journal, flags.bus, move |reply| {
             let _ = send.unbounded_send(reply);
@@ -229,25 +273,45 @@ impl cosmic::Application for Applet {
             note: None,
             notes: 0,
             deleted_at: None,
-            settings_missing: false,
             worker,
             deletions: 0,
             notifier,
+            small: Small::default(),
+            small_id: None,
+            small_over: false,
+            popup_open: Following::new(following::POPUP),
+            speaks: false,
+            waking: false,
+            ending: (0, false),
+            reading: None,
+            server_lost: false,
+            taking_over: false,
             tokens: None,
-            _watch: watch,
+            _watches: [settings_watch, popup_watch],
             logged: Default::default(),
         };
-        say!("{} applet: started", clock());
-        (applet, Task::batch([replies, previews, changes, viewed]))
+        cosmic_ext_log::debug!("ready", "applet: started");
+        (
+            applet,
+            Task::batch([replies, previews, changes, popups, viewed, speaking]),
+        )
     }
 
-    fn on_close_requested(&self, id: window::Id) -> Option<Message> {
+    fn on_close_requested(&self, id: surface::Id) -> Option<Message> {
+        if self.small_id == Some(id) {
+            return Some(Message::Gone(id));
+        }
         Some(Message::PopupClosed(id))
     }
 
     fn subscription(&self) -> Subscription<Message> {
         let tokens = activation_token_subscription(0).map(Message::Token);
         let events = event::listen_with(|event, _, id| match event {
+            Event::PlatformSpecific(PlatformSpecific::Wayland(wayland::Event::Layer(
+                wayland::LayerEvent::Done,
+                _,
+                id,
+            ))) => Some(Message::Gone(id)),
             // The popup says nothing itself when the pointer leaves its surface.
             Event::Mouse(mouse::Event::CursorLeft) => Some(Message::Left(id)),
             Event::Keyboard(keyboard::Event::KeyPressed {
@@ -277,15 +341,20 @@ impl cosmic::Application for Applet {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
+        self.popup_open.hold(self.popup_id.is_some());
+        let small = self.small_window();
         self.follow();
-        task
+        Task::batch([task, small])
     }
 
     fn view(&self) -> Element<'_, Message> {
         view::panel(self)
     }
 
-    fn view_window(&self, _id: window::Id) -> Element<'_, Message> {
+    fn view_window(&self, id: surface::Id) -> Element<'_, Message> {
+        if self.small_id == Some(id) {
+            return window::view(self);
+        }
         widget::space::horizontal().into()
     }
 
@@ -299,7 +368,7 @@ impl Applet {
         &self.core
     }
 
-    pub(super) fn popup_id(&self) -> Option<window::Id> {
+    pub(super) fn popup_id(&self) -> Option<surface::Id> {
         self.popup_id
     }
 
@@ -354,12 +423,102 @@ impl Applet {
         if let Some(id) = self.popup_id {
             return cosmic::task::message(cosmic::Action::Surface(destroy_popup(id)));
         }
-        let id = window::Id::unique();
+        let id = surface::Id::unique();
         self.popup_id = Some(id);
         self.over = false;
         self.popup.sections.clear();
-        say!("{} applet: popup opened", clock());
+        cosmic_ext_log::debug!("popup", "applet: popup opened");
         view::open_popup(id, at)
+    }
+
+    /// Whether this applet may show the small window now.
+    fn may_show(&self) -> bool {
+        self.settings.small_window && self.speaks && !following::in_use(following::POPUP)
+    }
+
+    /// Brings the small window up to the model, and starts the timers it needs.
+    fn small_window(&mut self) -> Task<Message> {
+        self.small.refresh(
+            &self.model,
+            Instant::now(),
+            || following::in_use(following::WINDOW),
+            self.small_over,
+        );
+        let mut tasks = Vec::new();
+        if self.small.is_waiting() && !self.waking {
+            self.waking = true;
+            tasks.push(after(small::AFTER, Message::SmallDue));
+        }
+        if self.small.done().is_some() && self.ending.0 != self.small.endings {
+            self.ending = (self.small.endings, false);
+            tasks.push(after(
+                small::DONE_FOR,
+                Message::SmallDone(self.small.endings),
+            ));
+        }
+        let shows = self.small.is_open() && self.may_show();
+        match self.small_id {
+            None if shows => {
+                let id = surface::Id::unique();
+                self.small_id = Some(id);
+                cosmic_ext_log::debug!("small-window", "applet: small window opened");
+                tasks.push(window::open(id, self.core.applet.anchor));
+            }
+            Some(id) if !shows => {
+                self.small_id = None;
+                self.small_over = false;
+                cosmic_ext_log::debug!("small-window", "applet: small window closed");
+                tasks.push(window::close(id));
+            }
+            _ => {}
+        }
+        // The applet that shows it may end; this one then takes over, also while nothing changes.
+        if !self.speaks && !self.taking_over && self.has_work() {
+            self.taking_over = true;
+            tasks.push(after(TAKE_OVER_EVERY, Message::TakeOver));
+        }
+        Task::batch(tasks)
+    }
+
+    /// A job of this user's is waiting or printing.
+    fn has_work(&self) -> bool {
+        self.reading.as_ref().is_some_and(|snapshot| {
+            let jobs = &snapshot.jobs;
+            jobs.iter()
+                .any(|j| j.mine && matches!(j.state, JobState::Pending | JobState::Processing))
+        })
+    }
+
+    /// A reading of the server: the small window takes it in first, so that what it shows is
+    /// not told as well.
+    fn read(&mut self, snapshot: Snapshot) {
+        let showing = self.small_id.is_some();
+        self.model.update(snapshot.clone());
+        let may_show = self.may_show();
+        self.small.refresh(
+            &self.model,
+            Instant::now(),
+            || following::in_use(following::WINDOW),
+            self.small_over,
+        );
+        self.reading = Some(snapshot);
+        let printers = self.model.printers.iter();
+        let troubles = printers
+            .filter(|p| {
+                may_show
+                    && self.small.covers(&self.model, &p.name, || {
+                        following::in_use(following::WINDOW)
+                    })
+            })
+            .map(|p| p.name.clone())
+            .collect();
+        let shown = Shown {
+            finished: showing && !self.has_work(),
+            troubles,
+        };
+        if let (Some(notifier), Some(snapshot)) = (&self.notifier, &self.reading) {
+            notifier.look(snapshot, shown);
+        }
     }
 
     /// Brings the popup and the pictures up to the model.
@@ -367,7 +526,8 @@ impl Applet {
         if self.popup_id.is_some() {
             self.popup.refresh(&self.model, self.over);
         }
-        let shown: Vec<_> = self.popup.jobs().cloned().collect();
+        let shown = self.popup.jobs().chain(self.small.jobs());
+        let shown: Vec<_> = shown.cloned().collect();
         for job in &shown {
             self.pictures.ask(job);
         }
@@ -390,7 +550,7 @@ impl Applet {
             },
         };
         if icon != self.logged.0 {
-            say!("{} applet: icon {icon}", clock());
+            cosmic_ext_log::debug!("icon", "applet: icon {icon}");
             self.logged.0 = icon;
         }
         let rows = self.popup.sections.iter().flat_map(|s| &s.rows).map(|r| {
@@ -405,7 +565,7 @@ impl Applet {
         });
         let rows = rows.collect::<Vec<_>>().join(",");
         if rows != self.logged.1 {
-            say!("{} applet: rows {rows}", clock());
+            cosmic_ext_log::debug!("rows", "applet: rows {rows}");
             self.logged.1 = rows;
         }
     }
@@ -416,6 +576,13 @@ impl Applet {
         })
     }
 
+    /// "Printed" goes once its time is up and the pointer is not on it.
+    fn end_small(&mut self) {
+        if self.ending.1 && !self.small_over && self.small.done().is_some() {
+            self.small.end();
+        }
+    }
+
     fn ask(&mut self, act: Act) -> Task<Message> {
         self.worker.ask(act);
         Task::none()
@@ -423,12 +590,14 @@ impl Applet {
 
     fn reply(&mut self, reply: Reply) -> Task<Message> {
         match reply {
+            // The popup lists every printer.
+            Reply::Usual(_) => {}
             Reply::Update(Update::Now(snapshot)) => {
-                if let Some(notifier) = &self.notifier {
-                    notifier.look(&snapshot);
+                if std::mem::take(&mut self.server_lost) {
+                    cosmic_ext_log::info!("server-back", "The print server answers again");
                 }
-                self.model.update(snapshot);
-                if self.popup.wants_finished() {
+                self.read(snapshot);
+                if self.popup.wants_finished() || self.small.wants_finished() {
                     self.worker.ask(Act::ReadFinished);
                 }
                 let listed: Vec<_> = self
@@ -437,20 +606,33 @@ impl Applet {
                     .iter()
                     .flat_map(|p| self.model.listed(&p.name))
                     .chain(self.popup.jobs())
+                    .chain(self.small.jobs())
                     .cloned()
                     .collect();
                 self.pictures.keep(listed.iter());
             }
             Reply::Update(Update::Lost(e)) => {
-                say!("{} applet: {e}", clock());
+                if !std::mem::replace(&mut self.server_lost, true) {
+                    cosmic_ext_log::warning!(
+                        "server-lost",
+                        "The print server cannot be read: {}",
+                        e.for_log()
+                    );
+                }
                 self.model.lost();
                 self.popup.sections.clear();
+                self.small.forget();
+                self.reading = None;
             }
-            Reply::Finished(jobs) => self.model.set_finished(jobs),
+            Reply::Finished(jobs) => {
+                self.model.set_finished(jobs);
+                let pictures = &self.pictures;
+                self.small.resolve(&self.model, |job| pictures.pages(job));
+            }
             Reply::NotDeleted(ids) => self.model.not_deleted(&ids),
             Reply::Failed(e, asked) => {
                 self.model.refused();
-                if self.popup_id.is_some() {
+                if self.popup_id.is_some() || self.small_id.is_some() {
                     let number = self.popup.say(words_for(&e, asked));
                     return cosmic::task::future(async move {
                         tokio::time::sleep(SAY_FOR).await;
@@ -462,18 +644,16 @@ impl Applet {
         Task::none()
     }
 
-    /// Starts the queue window, or with `program` naming it the printer settings, and closes
-    /// the popup.
-    fn start(&mut self, program: &str) -> Task<Message> {
+    /// Starts the queue window and closes the popup.
+    fn start(&mut self) -> Task<Message> {
         match &self.tokens {
-            // The request's `exec` comes back with the token and says what it is for.
             Some(tokens) => {
                 let _ = tokens.send(TokenRequest {
                     app_id: APPLET_ID.into(),
-                    exec: program.into(),
+                    exec: String::new(),
                 });
             }
-            None => launch_program(program, None),
+            None => launch::queue(None, None),
         }
         self.close_popup()
     }
@@ -498,12 +678,11 @@ impl Applet {
                 if self.popup_id == Some(id) {
                     self.popup_id = None;
                     self.over = false;
-                    self.settings_missing = false;
                     self.popup.sections.clear();
                     self.popup.hush();
                     // A failed picture is tried again the next time the popup opens.
                     self.pictures.forget_failed();
-                    say!("{} applet: popup closed", clock());
+                    cosmic_ext_log::debug!("popup", "applet: popup closed");
                 }
                 Task::none()
             }
@@ -521,6 +700,10 @@ impl Applet {
             Message::Left(id) => {
                 if self.popup_id == Some(id) {
                     self.over = false;
+                }
+                if self.small_id == Some(id) {
+                    self.small_over = false;
+                    self.end_small();
                 }
                 Task::none()
             }
@@ -558,21 +741,13 @@ impl Applet {
             }
             Message::Pause(printer) => self.ask(Act::Pause(printer)),
             Message::Resume(printer) => self.ask(Act::Resume(printer)),
-            Message::OpenQueue => self.start(""),
-            Message::PrinterSettings => {
-                self.settings_missing = !on_path(PRINTER_SETTINGS);
-                if self.settings_missing {
-                    Task::none()
-                } else {
-                    self.start(PRINTER_SETTINGS)
-                }
-            }
+            Message::OpenQueue => self.start(),
             Message::Token(update) => {
                 match update {
                     TokenUpdate::Init(tokens) => self.tokens = Some(tokens),
                     TokenUpdate::Finished => self.tokens = None,
-                    TokenUpdate::ActivationToken { token, exec } => {
-                        launch_program(&exec, token.as_deref())
+                    TokenUpdate::ActivationToken { token, .. } => {
+                        launch::queue(None, token.as_deref())
                     }
                 }
                 Task::none()
@@ -582,6 +757,51 @@ impl Applet {
                 Task::none()
             }
             Message::Escape => self.close_popup(),
+            Message::Speaks(speaks) => {
+                self.speaks = speaks;
+                Task::none()
+            }
+            // Every update looks whether the small window may show.
+            Message::Popups => Task::none(),
+            Message::Gone(id) => {
+                if self.small_id == Some(id) {
+                    self.small_id = None;
+                    self.small_over = false;
+                }
+                Task::none()
+            }
+            Message::SmallDue => {
+                self.waking = false;
+                Task::none()
+            }
+            Message::SmallDone(number) => {
+                if number == self.ending.0 {
+                    self.ending.1 = true;
+                    self.end_small();
+                }
+                Task::none()
+            }
+            Message::SmallOver(over) => {
+                self.small_over = over;
+                self.end_small();
+                Task::none()
+            }
+            Message::SmallClose => {
+                self.small.close();
+                Task::none()
+            }
+            // The window that opens follows the jobs from here.
+            Message::SmallOpenQueue => {
+                self.small.close();
+                self.start()
+            }
+            Message::TakeOver => {
+                self.taking_over = false;
+                if let (Some(notifier), Some(snapshot)) = (&self.notifier, &self.reading) {
+                    notifier.look(snapshot, Shown::default());
+                }
+                Task::none()
+            }
             Message::Peek(id) => {
                 if let Some(job) = self.popup.jobs().find(|j| j.id == id) {
                     self.viewer.preview(job);
@@ -601,4 +821,11 @@ impl Applet {
             }
         }
     }
+}
+
+fn after(wait: Duration, message: Message) -> Task<Message> {
+    cosmic::task::future(async move {
+        tokio::time::sleep(wait).await;
+        message
+    })
 }

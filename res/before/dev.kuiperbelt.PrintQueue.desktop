@@ -1,0 +1,10 @@
+# The window's entry under its ID in version 0.1.2, for a dock pin or a launcher that still names it.
+# Stays for two releases, 0.2.0 the first.
+[Desktop Entry]
+Type=Application
+Name=Pressman
+Exec=cosmic-ext-pressman
+Icon=dev.kuiperbelt.Pressman
+Terminal=false
+NoDisplay=true
+StartupNotify=true

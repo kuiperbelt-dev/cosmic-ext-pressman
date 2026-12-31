@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<component type="desktop-application">
+  <id>dev.kuiperbelt.Pressman</id>
+  <replaces>
+    <id>dev.kuiperbelt.PrintQueue</id>
+    <id>io.github.prestonbrown.cosmic_ext_print_queue</id>
+  </replaces>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Pressman</name>
+  <summary>Print manager for the COSMIC™ desktop</summary>
+
+  <developer id="io.github.prestonbrown">
+    <name>Preston Brown</name>
+  </developer>
+
+  <description>
+    <p>
+      Adds and sets up printers, shows what is printing and what is waiting, and prints envelopes. It works
+      with CUPS, in a window and a panel applet.
+    </p>
+    <ul>
+      <li>Add printers found on the network or on a cable, or by address</li>
+      <li>Set the paper, sides and color of each printer, and see its ink levels</li>
+      <li>Hold, release, reorder, move and delete jobs, with Undo</li>
+      <li>Pause and resume printers, and print finished jobs again</li>
+      <li>A picture of the first page of your own jobs</li>
+      <li>Print an envelope, with addresses from your contacts</li>
+      <li>Notifications for printer trouble and finished printing</li>
+    </ul>
+  </description>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>The queue</caption>
+      <image>https://raw.githubusercontent.com/kuiperbelt-dev/cosmic-ext-pressman/main/docs/images/queue.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The panel applet</caption>
+      <image>https://raw.githubusercontent.com/kuiperbelt-dev/cosmic-ext-pressman/main/docs/images/applet.png</image>
+    </screenshot>
+  </screenshots>
+
+  <launchable type="desktop-id">dev.kuiperbelt.Pressman.desktop</launchable>
+
+  <url type="homepage">https://github.com/kuiperbelt-dev/cosmic-ext-pressman</url>
+
+  <content_rating type="oars-1.1"/>
+
+  <requires>
+    <display_length compare="ge">560</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+
+  <provides>
+    <binary>cosmic-ext-pressman</binary>
+    <id>dev.kuiperbelt.PrintQueue</id>
+    <id>io.github.prestonbrown.cosmic_ext_print_queue</id>
+  </provides>
+
+  <releases>
+    <release version="0.2.0" date="2026-12-31" type="development">
+      <description>
+        <p>Print Queue is now called Pressman. Settings, the panel applet, dock pins and saved addresses stay.</p>
+        <p>Add a printer: printers on the network or on a cable are found, or enter its address.</p>
+        <p>A Setup page for each printer, with paper, sides, color, ink levels and a test page.</p>
+        <p>Print an envelope, with addresses from your contacts.</p>
+        <p>A small window by the panel shows how far your printing is.</p>
+        <p>Problems are written to the system log.</p>
+      </description>
+    </release>
+    <release version="0.1.2" date="2026-12-28" type="development">
+      <description>
+        <p>A new application ID and icon color. Settings, the panel applet and dock pins stay.</p>
+        <p>Settings, keyboard shortcuts and About open beside the list when the window has room.</p>
+        <p>The window can be made narrower, and keyboard shortcuts are shown in groups.</p>
+        <p>About has a link to send feedback.</p>
+        <p>A printer that cannot be reached or found says "Not responding".</p>
+        <p>A job that failed is announced and marked, with "Try again" and the reason.</p>
+        <p>"Move to" sends a job to another printer, with Undo.</p>
+        <p>Printers with the same name are told apart, and Info has Location and Address.</p>
+        <p>Settings says when the panel icon is not in the panel.</p>
+        <p>More actions are in the menus, and Home, End and the page keys work in the list.</p>
+        <p>Move up and down are now Ctrl+↑ and Ctrl+↓, and Print next is Ctrl+Shift+↑.</p>
+      </description>
+    </release>
+    <release version="0.1.1" date="2026-12-26" type="development">
+      <description>
+        <p>A new icon that matches the other apps.</p>
+        <p>Double-clicking an entry in a menu no longer closes the app.</p>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-12-26" type="development">
+      <description>
+        <p>First version.</p>
+      </description>
+    </release>
+  </releases>
+</component>

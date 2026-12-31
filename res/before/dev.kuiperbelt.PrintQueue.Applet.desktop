@@ -1,0 +1,12 @@
+# The applet under its ID in version 0.1.2, for a panel that still names it. The applet then puts its new name there.
+# No X-CosmicApplet: COSMIC Settings would list the applet twice. Stays for two releases, 0.2.0 the first.
+[Desktop Entry]
+Type=Application
+Name=Pressman
+Exec=cosmic-ext-pressman-applet
+Icon=dev.kuiperbelt.Pressman
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+X-CosmicHoverPopup=Auto
+X-OverflowPriority=10

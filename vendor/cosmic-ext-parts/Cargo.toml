@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
-description = "Interface parts shared by a family of COSMIC apps: menus, drawer, sidebar, search box, empty page"
+description = "Interface parts shared by a family of COSMIC apps: menus, drawer, sidebar, search box, empty page, device pictures"
 
 [features]
 # A window without a desktop for an app's own tests. Turn it on under [dev-dependencies].
@@ -15,3 +15,6 @@ screen = []
 [dependencies]
 cosmic-ext-new-id = { path = "new-id" }
 libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false, features = ["winit", "wayland", "multi-window"] }
+# The file manager, over the session's bus.
+zbus = { version = "6", default-features = false, features = ["default-rt"] }
+zruntime = "0.2"

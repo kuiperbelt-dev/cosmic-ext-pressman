@@ -10,11 +10,18 @@
 #   cups-rig.sh state DIR PRINTER LINE...
 #                                     add lines of printers.conf to a printer: "Reason
 #                                     media-empty-error", "Attribute marker-levels 62,9"
+#   cups-rig.sh unplug DIR PRINTER [ADDRESS]
+#                                     stop a queue as for a pulled USB cable
 #   cups-rig.sh ipp DIR PRINTER [OPTIONS]
 #                                     add a printer reached by IPP, with a PCL driver: a
 #                                     made-up one of its own on 127.0.0.1 that prints slowly.
 #                                     OPTIONS are those of made-up-printer.py; its logs are in
 #                                     DIR/PRINTER
+#   cups-rig.sh everywhere DIR PRINTER [OPTIONS]
+#                                     add a made-up IPP Everywhere printer without a driver
+#   cups-rig.sh device DIR NAME [OPTIONS]
+#                                     start a made-up printer without a queue and print its
+#                                     address; OPTIONS as above
 #   cups-rig.sh guard                 check that CUPS_SERVER names a rig's socket
 #   eval "$(cups-rig.sh env DIR)"     point this shell at the rig
 #
@@ -23,14 +30,18 @@
 #                     add a printer (repeatable; default: front-room)
 #   --no-printers     add none
 #   --kind NAME=KIND  give the printer NAME a PPD that says what it is (repeatable): laser,
-#                     inkjet, photo, all-in-one, large-format, label or pdf. Without one the
-#                     queue is raw and says nothing.
+#                     inkjet, photo, all-in-one, large-format, label, pdf, tank or drawer; ink and office-laser
+#                     also offer paper types, qualities and borderless sizes or trays. Without
+#                     one the queue is raw and says nothing.
 #   --seconds N       a job stays on the printer at least N seconds (default 0)
 #   --not-admin       this user may not run the server's printers or others' jobs
 #   --parent PID      stop by itself when process PID is gone
 #   --bus             run a private D-Bus in DIR/bus, where CUPS announces changes
 #
 # While DIR/device-busy exists, the made-up device keeps every job on the printer.
+#
+# The server looks for printers only in DIR/devices and, for its USB ports, DIR/usb, lines as a
+# CUPS backend writes them. Its backends that would search the network or the ports are left out.
 set -euo pipefail
 
 here=$(dirname "$(readlink -f "$0")")
@@ -62,6 +73,18 @@ cups() {
     "$@"
 }
 
+# An option of a PPD: its keyword, the default, then the choices, each with "/TEXT" if the maker
+# names it (%20 for a space).
+option() {
+    local key=$1 choice
+    printf '*OpenUI *%s: PickOne\n*OrderDependency: 10 AnySetup *%s\n*Default%s: %s\n' "$key" "$key" "$key" "$2"
+    shift 2
+    for choice in "$@"; do
+        printf '*%s %s: ""\n' "$key" "${choice//%20/ }"
+    done
+    printf '*CloseUI: *%s\n' "$key"
+}
+
 # A PPD for a made-up printer of one kind. Its queue takes PDF as it is.
 ppd() {
     local model color=False scanner=False sizes
@@ -74,6 +97,12 @@ ppd() {
         large-format) model="Acme Plotter 36" color=True sizes="A1:1684:2384 A0:2384:3370" ;;
         label) model="Acme Label 60" sizes="w162h90:162:90 w288h432:288:432" ;;
         pdf) model="Generic CUPS-PDF Printer" color=True sizes=$letter ;;
+        ink) model="Acme Ink 70" color=True
+            sizes="$letter Letter.Borderless:612:792 A4.Borderless:595:842 Legal:612:1008"
+            sizes+=" 4x6:288:432 4x6.Borderless:288:432 5x7:360:504 5x7.Borderless:360:504" ;;
+        office-laser) model="Acme Laser 900" sizes="$letter Legal:612:1008" ;;
+        tank) model="Acme Tank 48" color=True scanner=True sizes=$letter ;;
+        drawer) model="Acme Laser 237" sizes=$letter ;;
         *) die "unknown kind $1" ;;
     esac
     cat <<PPD
@@ -91,6 +120,27 @@ ppd() {
 *ColorDevice: $color
 *cupsFilter2: "application/pdf application/pdf 0 -"
 PPD
+    case "$1" in
+        tank) option InputSlot Rear Rear Main ;;
+        drawer)
+            option InputSlot Tray1 Tray1 Manual
+            option OutputBin FaceDown FaceDown
+            ;;
+        ink)
+            option MediaType Stationery Stationery PhotographicHighGloss/High-gloss%20photo \
+                Photographic PhotographicSemiGloss PhotographicGlossy/Glossy%20photo \
+                PhotographicMatte StationeryCoated Envelope
+            option cupsPrintQuality Normal Normal High
+            ;;
+        office-laser)
+            option InputSlot Auto Auto Manual Tray1
+            option MediaType Stationery Stationery StationeryLightweight StationeryHeavyweight \
+                Envelope Labels StationeryBond Com.brother.thicker/Thicker%20paper
+            option cupsPrintQuality Normal Draft Normal High
+            option Duplex None None DuplexNoTumble DuplexTumble
+            echo '*UIConstraints: *MediaType Envelope *Duplex'
+            ;;
+    esac
     [ $scanner = False ] || echo '*APICADriver: True'
     local key size name width height first=${sizes%%:*}
     for key in PageSize PageRegion; do
@@ -145,6 +195,8 @@ start() {
     # A start that fails leaves nothing running.
     trap 'stop "$dir"' EXIT
 
+    backends "$dir"
+
     local group system
     group=$(id -gn)
     system=$group
@@ -152,6 +204,7 @@ start() {
 
     cat >"$dir/etc/cups-files.conf" <<CONF
 ServerRoot $dir/etc
+ServerBin $dir/serverbin
 RequestRoot $dir/spool
 TempDir $dir/spool/tmp
 CacheDir $dir/cache
@@ -162,6 +215,7 @@ PageLog $dir/log/page_log
 LogFileGroup $group
 SystemGroup $system
 PeerCred on
+SetEnv BASH_ENV $dir/etc/made-up.sh
 SetEnv DBUS_SYSTEM_BUS_ADDRESS unix:path=$dir/bus
 CONF
     {
@@ -243,6 +297,25 @@ CONF
     fi
     trap - EXIT
     echo "$CUPS_SERVER"
+}
+
+# The programs cupsd runs: the system's, but of its backends only the ones that reach the
+# address they are given, one that lists DIR/devices and a "usb" one that lists DIR/usb.
+backends() {
+    local dir="$1" part
+    mkdir -p "$dir/serverbin/backend"
+    for part in /usr/lib/cups/*; do
+        [ "${part##*/}" = backend ] || ln -s "$part" "$dir/serverbin/${part##*/}"
+    done
+    for part in socket ipp ipps; do
+        ln -s "/usr/lib/cups/backend/$part" "$dir/serverbin/backend/$part"
+    done
+    # AppArmor lets cupsd run no script from /tmp, so the backend is bash itself, which reads
+    # what BASH_ENV names (cups-files.conf sets it).
+    ln -s /bin/bash "$dir/serverbin/backend/made-up"
+    ln -s /bin/bash "$dir/serverbin/backend/usb"
+    printf 'case $0 in *made-up*) [ -f %q ] && cat %q; exit 0 ;; usb | */usb) [ -f %q ] && cat %q; exit 0 ;; esac\n' \
+        "$dir/devices" "$dir/devices" "$dir/usb" "$dir/usb" >"$dir/etc/made-up.sh"
 }
 
 wait_for() {
@@ -347,20 +420,62 @@ PY
     [ $enabled = no ] || cups /usr/sbin/cupsenable -h "$CUPS_SERVER" "$printer"
 }
 
-ipp() {
+# A queue as it is left when its USB cable is pulled: stopped, with the words Ubuntu's helper
+# writes. With ADDRESS it then points there.
+unplug() {
+    local dir printer
+    dir=$(realpath -- "$1")
+    printer=$2
+    export CUPS_SERVER="$dir/cups.sock"
+    cups /usr/sbin/cupsdisable -h "$CUPS_SERVER" -r "Unplugged or turned off" "$printer"
+    [ -n "${3-}" ] || return 0
+    server "$dir" stop
+    python3 -I - "$dir/etc/printers.conf" "$printer" "$3" <<'PY'
+import re, sys
+path, printer, address = sys.argv[1:]
+text = open(path).read()
+block = re.search(r"<(Default)?Printer %s>\n.*?\n</(Default)?Printer>" % re.escape(printer), text, re.S)
+if not block:
+    sys.exit("no such printer: " + printer)
+changed = re.sub(r"(?m)^DeviceURI .*$", lambda _: "DeviceURI " + address, block.group(0))
+open(path, "w").write(text.replace(block.group(0), changed))
+PY
+    server "$dir" start
+}
+
+# Starts a made-up IPP printer in DIR/NAME and prints its address.
+device() {
     local dir name
     dir=$(realpath -- "$1")
     name=$2
     shift 2
     [ -f "$dir/rig.marker" ] || die "$dir is not a rig"
-    export CUPS_SERVER="$dir/cups.sock"
     mkdir "$dir/$name"
-    python3 -I "$here/made-up-printer.py" "$dir/$name" "$@" >"$dir/$name/printer.log" 2>&1 &
+    python3 -I "$here/made-up-printer.py" "$dir/$name" "$@" >"$dir/$name/printer.log" 2>&1 </dev/null &
     echo $! >"$dir/$name.ipp.pid"
     wait_for test -s "$dir/$name/ipp.port"
-    cups /usr/sbin/lpadmin -h "$CUPS_SERVER" -p "$name" -E \
-        -v "ipp://127.0.0.1:$(cat "$dir/$name/ipp.port")/ipp/print" \
+    echo "ipp://127.0.0.1:$(cat "$dir/$name/ipp.port")/ipp/print"
+}
+
+ipp() {
+    local dir name address
+    dir=$(realpath -- "$1")
+    name=$2
+    address=$(device "$@")
+    export CUPS_SERVER="$dir/cups.sock"
+    cups /usr/sbin/lpadmin -h "$CUPS_SERVER" -p "$name" -E -v "$address" \
         -m drv:///sample.drv/generpcl.ppd 2>"$dir/log/lpadmin.log" ||
+        die "could not add $name: $(cat "$dir/log/lpadmin.log")"
+}
+
+# A queue for a made-up IPP Everywhere printer, set up without a driver as CUPS does it itself.
+everywhere() {
+    local dir name address
+    dir=$(realpath -- "$1")
+    name=$2
+    address=$(device "$@" --everywhere)
+    export CUPS_SERVER="$dir/cups.sock"
+    cups /usr/sbin/lpadmin -h "$CUPS_SERVER" -p "$name" -E -v "$address" -m everywhere 2>"$dir/log/lpadmin.log" ||
         die "could not add $name: $(cat "$dir/log/lpadmin.log")"
 }
 
@@ -388,7 +503,10 @@ case "$command" in
     pages) pages "$1" "$2" "$3" ;;
     state) state "$@" ;;
     ipp) ipp "$@" ;;
+    everywhere) everywhere "$@" ;;
+    unplug) unplug "$@" ;;
+    device) device "$@" ;;
     guard) guard "${CUPS_SERVER-}" ;;
     env) printf 'export CUPS_SERVER=%q\n' "$(realpath -- "$1")/cups.sock" ;;
-    *) die "usage: cups-rig.sh start DIR [options] | stop DIR | server DIR stop|start | pages DIR JOB N | state DIR PRINTER LINE... | ipp DIR PRINTER | guard | env DIR" ;;
+    *) die "usage: cups-rig.sh start DIR [options] | stop DIR | server DIR stop|start | pages DIR JOB N | state DIR PRINTER LINE... | ipp DIR PRINTER | everywhere DIR PRINTER | device DIR NAME | guard | unplug DIR PRINTER [ADDRESS] | env DIR" ;;
 esac

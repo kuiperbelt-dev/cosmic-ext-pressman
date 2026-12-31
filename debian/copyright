@@ -1,8 +1,8 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: cosmic-ext-print-queue
+Upstream-Name: cosmic-ext-pressman
 Comment: The Rust crates linked into the programs, with their licenses, are listed in
- THIRD-PARTY-LICENSES.md (installed under /usr/share/doc/cosmic-ext-print-queue/).
- Print Queue's own source is GPL-3.0-or-later. The programs link GPL-3.0-only crates from
+ THIRD-PARTY-LICENSES.md (installed under /usr/share/doc/cosmic-ext-pressman/).
+ Pressman's own source is GPL-3.0-or-later. The programs link GPL-3.0-only crates from
  libcosmic and the COSMIC panel, so the built binaries are distributed under GPL-3.0.
  crates/cosmic-keylabel is a copy of the author's code shared with other apps.
 Upstream-Contact: Preston Brown <7024735+prestonbrown@users.noreply.github.com>

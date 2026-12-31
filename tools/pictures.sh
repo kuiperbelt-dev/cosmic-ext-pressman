@@ -13,8 +13,8 @@ set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${1:?usage: pictures.sh OUTDIR [SCREEN...]}
 shift
-SCREENS=${*:-main kinds filemenu applet queue selected rowmenu reorder settle deleted stopped paused finished jobinfo
-    supplies settings shortcuts about printers trouble noprinters large largeprinters}
+SCREENS=${*:-main kinds filemenu applet queue selected rowmenu reorder settle deleted stopped paused finished nohistory lastused jobinfo
+    supplies settings shortcuts about add setup envelope printers trouble noprinters large largeprinters}
 mkdir -p "$OUT"
 source "$REPO/tools/desk.sh"
 
@@ -32,6 +32,20 @@ counting() {
     "$REPO/tools/cups-rig.sh" ipp "$RIG" front-room --pages 12
     "$REPO/tools/cups-rig.sh" guard && /usr/sbin/lpadmin -h "$CUPS_SERVER" -p front-room -P "$RIG/front-room.ppd"
     echo 5 >"$RIG/front-room/paper"
+}
+
+# Gives a printer a device of its own, or the window says that it is the same one as another, and Letter, the
+# paper of the rig's region.
+apart() {
+    local p
+    for p in "$@"; do
+        "$REPO/tools/cups-rig.sh" ipp "$RIG" "$p" --pages 12
+        "$REPO/tools/cups-rig.sh" guard && /usr/sbin/lpadmin -h "$CUPS_SERVER" -p "$p" -P "$RIG/$p.ppd"
+    done
+    # Only the rig's own names: `lpstat -e` also lists the real printers on the network.
+    for p in $(LC_ALL=C lpstat -h "$CUPS_SERVER" -e | grep -xE "front-room|studio|attic|label"); do
+        "$REPO/tools/cups-rig.sh" guard && /usr/sbin/lpadmin -h "$CUPS_SERVER" -p "$p" -o PageSize=Letter
+    done
 }
 
 # Three more printers.
@@ -66,10 +80,24 @@ scene() {
         done
         ;;
     noprinters) rig_up --no-printers ;;
+    # A printer on the network that is not set up yet, or is.
+    add | setup)
+        front --printer "studio=Studio Photo" --kind studio=photo
+        apart studio
+        local harbor
+        harbor=$("$REPO/tools/cups-rig.sh" device "$RIG" harbor --everywhere --model "Harbor ET-480")
+        printf 'network %s "Harbor ET-480" "Harbor ET-480" "MFG:Harbor;MDL:ET-480;" ""\n' "$harbor" >"$RIG/devices"
+        story
+        ;;
+    envelope)
+        rig_up --no-printers
+        "$REPO/tools/cups-rig.sh" everywhere "$RIG" "Harbor-Laser" --envelopes >/dev/null
+        ;;
     # The window the manual opens with: three printers.
     main)
         front --printer "studio=Studio Photo" --kind studio=photo \
             --printer "attic=Attic Inkjet" --kind attic=inkjet
+        apart studio
         counting
         story
         job studio "Lighthouse at dusk.pdf" 1 picture >/dev/null
@@ -90,6 +118,15 @@ scene() {
         finished
         story
         ;;
+    nohistory) front ;;
+    # Nothing waiting: the window opens on the studio's printer, where printing happened last.
+    lastused)
+        front --printer "studio=Studio Photo" --kind studio=photo \
+            --printer "attic=Attic Inkjet" --kind attic=inkjet
+        finished attic
+        pause 1.5
+        finished studio
+        ;;
     *)
         front
         case $1 in applet | selected | jobinfo | settings) counting ;; esac
@@ -97,6 +134,17 @@ scene() {
         [ "$1" != supplies ] || supplies front-room
         ;;
     esac
+}
+
+# Types lines into the field that has the keyboard.
+lines() {
+    local line first=yes
+    for line in "$@"; do
+        [ $first = yes ] || key Return
+        first=no
+        vdesk type "$line" >/dev/null
+        pause 0.5
+    done
 }
 
 # What brings the screen up once the app is.
@@ -126,38 +174,51 @@ act() {
     deleted) click 867 "$(y 3)" ;;
     stopped) click 867 "$(y 1)" ;;
     paused) click 796 76 ;;
+    # By key: the switch moves with the width.
+    nohistory) chord ctrl 2 ;;
     finished)
-        click 518 24
-        # At double size the window is drawn again only once the pointer moves.
-        move 450 570
-        pause 2
-        move 460 570
+        chord ctrl 2
         ;;
     jobinfo)
         click 250 "$(y 1)"
         chord ctrl i
         ;;
     supplies) chord ctrl i ;;
+    add)
+        chord ctrl n
+        pause 3
+        ;;
+    setup)
+        chord ctrl n
+        pause 3
+        click 835 152 # Add
+        pause 5
+        ;;
+    # The keyboard is in the field To from the start.
+    envelope)
+        lines "Maple Street Library" "240 Maple Street" "Portland, ME 04101"
+        click 177 277 # From
+        lines "June Harper" "18 Orchard Lane" "Portland, ME 04103"
+        ;;
     # With the applet in the panel, its settings can be changed.
     settings)
         local panel="$RIG/app/config/cosmic/com.system76.CosmicPanel.Panel/v1"
         mkdir -p "$panel"
-        echo 'Some(["dev.kuiperbelt.PrintQueue.Applet"])' >"$panel/plugins_center"
+        echo 'Some(["dev.kuiperbelt.Pressman.Applet"])' >"$panel/plugins_center"
         pause 1
         chord ctrl comma
         ;;
     shortcuts) vdesk sh wtype -M ctrl -M shift -k slash -m shift -m ctrl >/dev/null ;;
     about)
         click 128 24
-        click 200 166
+        click 178 310
         ;;
     # The sidebar, from the top: Attic Inkjet, Front Room Laser, Label Maker, Studio Photo.
     printers | largeprinters) ;;
-    main | kinds) click 120 134 ;;
     filemenu) click 30 24 ;;
     # The icon is in the middle of the screen.
     applet) click 460 300 ;;
-    trouble) click 120 134 ;;
+    trouble) click 120 189 ;;
     esac
 }
 
@@ -169,7 +230,11 @@ for name in $SCREENS; do
         theme "$mode"
         if [ "$name" = applet ]; then
             start_applet
-        elif [ "$name" = noprinters ]; then
+        elif [ "$name" = envelope ]; then
+            APP_PID=$("$REPO/tools/run-in-rig.sh" --use "$RIG" -- "$BIN" --envelope)
+            pause 2
+        elif [[ $name = @(noprinters|nohistory|lastused) ]]; then
+            # With nothing queued the app logs no rows to wait for.
             APP_PID=$("$REPO/tools/run-in-rig.sh" --use "$RIG" -- "$BIN")
         else
             if [[ $name = large* ]]; then
@@ -178,12 +243,21 @@ for name in $SCREENS; do
             start_app
         fi
         pause 2
+        # The page count of a job is asked for once the window is up.
+        case $name in main | selected | jobinfo | settings) pause 6 ;; esac
         act "$name"
         pause 1.5
+        # At double size the window is drawn again only once the pointer moves.
+        if [ "${SCALE:-1}" != 1 ] && [[ $name != @(applet|rowmenu|reorder|settle|filemenu) ]]; then
+            move 450 590
+            pause 1
+            move 460 590
+            pause 1
+        fi
         shot "$OUT/$name-$mode.png"
         # The popup alone.
         [ "$name" != applet ] ||
-            magick "$OUT/$name-$mode.png" -crop "$((360 * ${SCALE:-1}))x$((459 * ${SCALE:-1}))+$((275 * ${SCALE:-1}))+$((141 * ${SCALE:-1}))" +repage "$OUT/$name-$mode.png"
+            magick "$OUT/$name-$mode.png" -crop "$((360 * ${SCALE:-1}))x$((422 * ${SCALE:-1}))+$((275 * ${SCALE:-1}))+$((178 * ${SCALE:-1}))" +repage "$OUT/$name-$mode.png"
         [ "$name" != reorder ] || pointer up
         [ -z "${KEEPLOG:-}" ] || cp "$RIG/app/app.log" "$OUT/$name-$mode.log"
         move 450 40

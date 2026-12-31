@@ -8,7 +8,7 @@ here=$(dirname "$(readlink -f "$0")")
 mode="${1:?signals, polling, printing, printing-polling or printing-ipp}" seconds="${2:-300}"
 unset WAYLAND_DISPLAY DISPLAY DBUS_SESSION_BUS_ADDRESS DBUS_SYSTEM_BUS_ADDRESS
 cd "$here/.."
-cargo build --release -q -p print-queue-core --example watch
+cargo build --release -q -p pressman-core --example watch
 watch=${CARGO_TARGET_DIR:-target}/release/examples/watch
 
 dir=$(mktemp -d /tmp/pq-measure.XXXXXX)

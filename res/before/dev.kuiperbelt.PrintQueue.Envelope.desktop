@@ -1,0 +1,10 @@
+# The envelope window's entry under its earlier ID.
+# Stays for two releases, 0.2.0 the first.
+[Desktop Entry]
+Type=Application
+Name=Print envelope
+Exec=cosmic-ext-pressman --envelope
+Icon=dev.kuiperbelt.Pressman
+Terminal=false
+NoDisplay=true
+StartupNotify=true

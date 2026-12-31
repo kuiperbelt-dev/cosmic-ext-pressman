@@ -1,4 +1,4 @@
-Source: cosmic-ext-print-queue
+Source: cosmic-ext-pressman
 Section: utils
 Priority: optional
 Maintainer: Preston Brown <7024735+prestonbrown@users.noreply.github.com>
@@ -11,14 +11,25 @@ Build-Depends:
     pkg-config,
     rust-all,
 Standards-Version: 4.6.2
-Homepage: https://github.com/kuiperbelt-dev/cosmic-ext-print-queue
+Homepage: https://github.com/kuiperbelt-dev/cosmic-ext-pressman
 Rules-Requires-Root: no
 
-Package: cosmic-ext-print-queue
+Package: cosmic-ext-pressman
 Architecture: amd64 arm64
 Depends: ${misc:Depends}, ${shlibs:Depends}, bubblewrap, libwayland-client0, libxkbcommon0, poppler-utils
-Recommends: cups, system-config-printer
-Description: Print queue for the COSMIC(TM) desktop
- Print Queue shows what is printing and what is waiting on CUPS printers.
- Jobs can be held, released, reordered and deleted, and printers paused and
- resumed. It comes with a panel applet and notifications.
+Recommends: cups
+Replaces: cosmic-ext-print-queue (<< 0.2.0~)
+Breaks: cosmic-ext-print-queue (<< 0.2.0~)
+Description: print manager for the COSMIC(TM) desktop
+ Pressman adds and sets up CUPS printers and shows their ink levels. It shows
+ what is printing and what is waiting: jobs can be held, released, reordered,
+ moved and deleted, and printers paused and resumed. It also prints envelopes,
+ and comes with a panel applet and notifications.
+
+Package: cosmic-ext-print-queue
+Architecture: all
+Section: oldlibs
+Depends: cosmic-ext-pressman, ${misc:Depends}
+Description: transitional package for Pressman
+ Print Queue is now called Pressman. This empty package installs
+ cosmic-ext-pressman in its place, and can be removed.

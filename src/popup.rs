@@ -3,8 +3,8 @@
 
 use std::time::{Duration, Instant};
 
-use print_queue_core::words::{JobStatus, PrinterStatus};
-use print_queue_core::{Job, JobState, Printer};
+use pressman_core::words::{JobStatus, PrinterStatus};
+use pressman_core::{Job, JobState, Printer};
 
 use crate::model::{Model, Row, how_far, progress};
 use crate::settings::Icon;
@@ -101,7 +101,8 @@ fn section(model: &Model, printer: &str) -> Option<Section> {
     })
 }
 
-fn follow(section: &mut Section, model: &Model) {
+/// Keeps the rows of `section` where they are, and marks those whose job has left.
+pub fn follow(section: &mut Section, model: &Model) {
     let listed: Vec<&Job> = model.listed(&section.printer).collect();
     for row in &mut section.rows {
         match listed.iter().find(|j| j.id == row.job.id) {
@@ -133,8 +134,8 @@ pub enum Badge {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Face {
     pub badge: Option<Badge>,
-    /// How far the job on the printer is, when its pages can be counted.
-    pub bar: Option<f32>,
+    /// The job on the printer and how far it is, when its pages can be counted.
+    pub bar: Option<(i32, f32)>,
 }
 
 /// `None` for no icon at all. `pages` gives the pages of a job's file, when known.
@@ -158,9 +159,12 @@ pub fn face(model: &Model, icon: Icon, pages: impl Fn(&Job) -> Option<u32>) -> O
             bar: None,
         });
     }
-    let troubled = busy
-        .iter()
-        .find(|(p, _)| matches!(PrinterStatus::of(p), PrinterStatus::Trouble(_)));
+    let troubled = busy.iter().find(|(p, _)| {
+        matches!(
+            PrinterStatus::of(p),
+            PrinterStatus::Trouble(_) | PrinterStatus::NotConnected
+        )
+    });
     let paused = !busy.is_empty()
         && busy
             .iter()
@@ -185,7 +189,10 @@ pub fn face(model: &Model, icon: Icon, pages: impl Fn(&Job) -> Option<u32>) -> O
         .filter(|_| badge != Badge::Paused)
         .and_then(|(p, job)| {
             let (status, done, total) = how_far(job, Some(p), pages(job));
-            progress(status, done, total)
+            // The icon's bar does not move: it is on the panel all the time.
+            progress(status, done, total)?
+                .still(total)
+                .map(|part| (job.id, part))
         });
     Some(Face {
         badge: Some(badge),
@@ -204,7 +211,7 @@ pub fn second_press(deleted: Option<(i32, Instant)>, id: i32, now: Instant) -> b
 mod tests {
     use super::*;
     use crate::model::tests::{ALL, job, printer};
-    use print_queue_core::Snapshot;
+    use pressman_core::Snapshot;
 
     fn model(jobs: Vec<Job>) -> Model {
         let mut model = Model::default();

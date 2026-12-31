@@ -4,6 +4,10 @@
 //! state folder, so of several applets (one for each panel) one speaks; and what has been said
 //! is written there before it is said, so that a restarted applet does not say it again.
 //!
+//! An applet of the package's earlier name can still be running after the upgrade, with its lock
+//! and memory in its own state folder. A [`Teller`] takes that lock too, so only one of the two
+//! speaks, and it starts from whichever memory was written last.
+//!
 //! - Trouble of a printer that has one of this user's jobs waiting: once until the printer is
 //!   free of trouble.
 //! - A batch, which is this user's jobs on a printer from the first until none is waiting or
@@ -15,11 +19,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::PathBuf;
 
-use print_queue_core::words::{Trouble, job_title, printer_trouble};
-use print_queue_core::{Job, JobState, Printer, Snapshot};
+use pressman_core::words::{Trouble, printer_trouble};
+use pressman_core::{Job, JobState, Printer, Snapshot};
 use serde::{Deserialize, Serialize};
 
-use crate::clock;
+use crate::carry::FOLDER_BEFORE;
 
 const LOCK: &str = "notify.lock";
 const MEMORY: &str = "notified.json";
@@ -49,7 +53,7 @@ fn failed(printer: &Printer, job: &Job) -> Note {
     Note::Failed {
         printer: printer.name.clone(),
         title: printer.title.clone(),
-        job: job_title(job).into(),
+        job: crate::words::job_title(job),
     }
 }
 
@@ -100,7 +104,7 @@ impl Memory {
                 }
                 Some(t) if !jobs.is_empty() => {
                     let said = self.troubles.entry(printer.name.clone()).or_default();
-                    if said.insert(t.text().into()) {
+                    if said.insert(crate::words::trouble(t)) {
                         notes.push(Note::Trouble {
                             printer: printer.name.clone(),
                             title: printer.title.clone(),
@@ -155,7 +159,12 @@ pub struct Teller {
     folder: PathBuf,
     /// Held for as long as this one speaks.
     lock: Option<File>,
+    /// The lock of an applet under the earlier name, held likewise.
+    lock_before: Option<File>,
     memory: Memory,
+    /// Each set while its failure lasts, so that it is logged once.
+    off: bool,
+    unsaved: bool,
 }
 
 impl Teller {
@@ -164,8 +173,16 @@ impl Teller {
         Teller {
             folder: folder.into(),
             lock: None,
+            lock_before: None,
             memory: Memory::default(),
+            off: false,
+            unsaved: false,
         }
+    }
+
+    /// Whether this one holds the lock, and so is the one that shows and tells.
+    pub fn speaking(&self) -> bool {
+        self.lock.is_some()
     }
 
     /// Whether this one speaks. What an earlier speaker had said is read when it starts to.
@@ -184,7 +201,26 @@ impl Teller {
             Err(fs::TryLockError::WouldBlock) => return Ok(false),
             Err(fs::TryLockError::Error(e)) => return Err(e),
         }
-        self.memory = fs::read(self.folder.join(MEMORY))
+        let before = self.folder.with_file_name(FOLDER_BEFORE);
+        // Only a lock that is there: an applet makes it with its first look.
+        match File::open(before.join(LOCK)) {
+            Ok(old) => match old.try_lock() {
+                Ok(()) => self.lock_before = Some(old),
+                Err(fs::TryLockError::WouldBlock) => {
+                    let _ = file.unlock();
+                    return Ok(false);
+                }
+                Err(fs::TryLockError::Error(e)) => return Err(e),
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        let written = |p: &PathBuf| fs::metadata(p).and_then(|m| m.modified()).ok();
+        let memory = [before.join(MEMORY), self.folder.join(MEMORY)]
+            .into_iter()
+            .max_by_key(written)
+            .unwrap_or_default();
+        self.memory = fs::read(memory)
             .ok()
             .and_then(|text| serde_json::from_slice(&text).ok())
             .unwrap_or_default();
@@ -207,10 +243,22 @@ impl Teller {
         finished: impl FnOnce() -> Option<Vec<Job>>,
     ) -> Vec<Note> {
         match self.speaks() {
-            Ok(true) => {}
-            Ok(false) => return Vec::new(),
+            Ok(speaks) => {
+                if std::mem::take(&mut self.off) {
+                    cosmic_ext_log::info!("notifications-on", "Notifications are on again");
+                }
+                if !speaks {
+                    return Vec::new();
+                }
+            }
             Err(e) => {
-                say!("{} notifications are off: {}", clock(), e.kind());
+                if !std::mem::replace(&mut self.off, true) {
+                    cosmic_ext_log::warning!(
+                        "notifications-off",
+                        "Notifications are off: {}",
+                        e.kind()
+                    );
+                }
                 return Vec::new();
             }
         }
@@ -223,12 +271,21 @@ impl Teller {
                 notes.extend(self.memory.close(printer, &finished, now));
             }
         }
-        if self.memory != before
-            && let Err(e) = self.save()
-        {
-            // Unwritten, it could be said again.
-            say!("{} a notification was not sent: {}", clock(), e.kind());
-            return Vec::new();
+        if self.memory != before {
+            if let Err(e) = self.save() {
+                // Unwritten, it could be said again.
+                if !std::mem::replace(&mut self.unsaved, true) {
+                    cosmic_ext_log::warning!(
+                        "notify-unsaved",
+                        "Notifications are not sent, what was said cannot be noted: {}",
+                        e.kind()
+                    );
+                }
+                return Vec::new();
+            }
+            if std::mem::take(&mut self.unsaved) {
+                cosmic_ext_log::info!("notify-saved", "What was said is noted again");
+            }
         }
         notes
     }
@@ -237,7 +294,7 @@ impl Teller {
 impl Drop for Teller {
     fn drop(&mut self) {
         // Closing alone keeps the lock while a program being started has a copy of the file.
-        if let Some(lock) = &self.lock {
+        for lock in [&self.lock, &self.lock_before].into_iter().flatten() {
             let _ = lock.unlock();
         }
     }

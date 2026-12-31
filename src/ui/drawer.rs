@@ -4,8 +4,10 @@ use chrono::{Local, TimeZone};
 use cosmic::iced::{Alignment, Color, Length};
 use cosmic::widget::{self, column, row};
 use cosmic::{Element, theme};
-use print_queue_core::words::{JobStatus, PrinterStatus, printer_says};
-use print_queue_core::{Job, JobState, Printer, Supply};
+use pressman_core::words::{JobStatus, PrinterStatus, printer_says};
+use pressman_core::{Job, JobState, Printer, Supply};
+
+use crate::words::{job_status, printer_status};
 
 use super::app::{App, Message};
 use super::style;
@@ -45,7 +47,7 @@ pub fn job<'a>(app: &'a App, job: &'a Job) -> Element<'a, Message> {
     let picture = widget::container(app.picture(job, 140.0, false)).center_x(Length::Fill);
     let mut list = widget::settings::section().add(field(
         fl!("field-status"),
-        JobStatus::of(job, printer).text(pages),
+        job_status(JobStatus::of(job, printer), pages),
     ));
     // Why a job stopped or was given up.
     if let Some(message) = job
@@ -79,19 +81,25 @@ pub fn job<'a>(app: &'a App, job: &'a Job) -> Element<'a, Message> {
         .into()
 }
 
-/// The printer's own color for a supply. Black and white would not show on every background,
-/// so they are drawn in gray.
+/// The color for a supply, from the printer's own. The pure colors most printers report glare or
+/// vanish on some backgrounds, so inks stand in for them. Black and white would not show on
+/// every background, and are drawn in gray.
 fn tint(color: Option<&str>) -> Option<Color> {
     let hex = color?.strip_prefix('#')?;
     let part = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
-    let (r, g, b) = (part(0)?, part(2)?, part(4)?);
+    let (r, g, b) = match (part(0)?, part(2)?, part(4)?) {
+        (0, 255, 255) => (0x00, 0xa5, 0xc8),
+        (255, 0, 255) => (0xd0, 0x38, 0x8f),
+        (255, 255, 0) => (0xe8, 0xc2, 0x1a),
+        other => other,
+    };
     let light = (u32::from(r) * 3 + u32::from(g) * 6 + u32::from(b)) / 10;
     (30..=225)
         .contains(&light)
         .then(|| Color::from_rgb8(r, g, b))
 }
 
-fn supply<'a>(supply: &'a Supply) -> Element<'a, Message> {
+pub fn supply<'a>(supply: &'a Supply) -> Element<'a, Message> {
     let sp = theme::spacing();
     let level = match supply.level {
         Some(level) if supply.low => style::body(fl!("supply-low", level = level), style::warning),
@@ -112,19 +120,10 @@ fn supply<'a>(supply: &'a Supply) -> Element<'a, Message> {
     block.into()
 }
 
-pub fn printer<'a>(app: &'a App, printer: &'a Printer) -> Element<'a, Message> {
-    let sp = theme::spacing();
-    let mut all = column::with_capacity(3).spacing(sp.space_s);
-    if !printer.supplies.is_empty() {
-        let mut list = widget::settings::section().title(fl!("supplies"));
-        for one in &printer.supplies {
-            list = list.add(supply(one));
-        }
-        all = all.push(list);
-    }
+pub fn printer<'a>(printer: &'a Printer) -> Element<'a, Message> {
     let status = PrinterStatus::of(printer);
     let mut facts =
-        widget::settings::section().add(field(fl!("field-status"), status.text().into()));
+        widget::settings::section().add(field(fl!("field-status"), printer_status(status)));
     if let Some(words) = printer_says(printer) {
         facts = facts.add(said(&words));
     }
@@ -134,21 +133,7 @@ pub fn printer<'a>(app: &'a App, printer: &'a Printer) -> Element<'a, Message> {
     if let Some(address) = &printer.address {
         facts = facts.add(field(fl!("field-address"), address.clone()));
     }
-    if let Some(paper) = &printer.paper {
-        facts = facts.add(field(fl!("field-paper"), format::paper(paper)));
-    }
-    all = all.push(facts);
-    if app.has_test_page {
-        all = all.push(
-            widget::button::standard(fl!("print-test-page")).on_press(Message::PrintTestPage),
-        );
-    }
-    {
-        all = all.push(
-            widget::button::standard(fl!("add-remove-printers")).on_press(Message::PrinterSettings),
-        );
-    }
-    all.into()
+    facts.into()
 }
 
 pub fn settings(app: &App) -> Element<'_, Message> {
@@ -164,6 +149,8 @@ pub fn settings(app: &App) -> Element<'_, Message> {
     };
     let notify = widget::toggler(app.settings.notify_finished)
         .on_toggle_maybe(here.then_some(Message::Notify));
+    let small = widget::toggler(app.settings.small_window)
+        .on_toggle_maybe(here.then_some(Message::SmallWindow));
     let mut section = widget::settings::section().title(fl!("settings-panel"));
     if !here {
         let add = widget::button::standard(fl!("add-to-panel")).on_press(Message::AddToPanel);
@@ -172,6 +159,7 @@ pub fn settings(app: &App) -> Element<'_, Message> {
     section
         .add(widget::settings::item::builder(fl!("settings-show")).control(icon))
         .add(widget::settings::item::builder(fl!("settings-notify")).control(notify))
+        .add(widget::settings::item::builder(fl!("settings-small-window")).control(small))
         .into()
 }
 
@@ -192,7 +180,10 @@ pub fn shortcut_groups() -> Vec<(String, Vec<Line>)> {
     use Command::*;
     let one = |c: Command| (c.words(), vec![c]);
     vec![
-        (fl!("menu-file"), vec![one(PauseResume), one(Quit)]),
+        (
+            fl!("menu-file"),
+            vec![one(AddPrinter), one(PauseResume), one(Quit)],
+        ),
         (
             fl!("menu-edit"),
             vec![
@@ -211,6 +202,7 @@ pub fn shortcut_groups() -> Vec<(String, Vec<Line>)> {
             vec![
                 one(ShowQueue),
                 one(ShowFinished),
+                one(ShowSetup),
                 one(NextPrinter),
                 one(Info),
                 one(Settings),

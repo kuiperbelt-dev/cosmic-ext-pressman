@@ -1,13 +1,13 @@
 //! The worker against a private CUPS server: what the window asks for happens there.
 
-#[path = "../crates/print-queue-core/tests/rig/mod.rs"]
+#[path = "../crates/pressman-core/tests/rig/mod.rs"]
 mod rig;
 
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-use cosmic_ext_print_queue::worker::{Act, Reply, Worker};
-use print_queue_core::{Bus, Error, JobState};
+use cosmic_ext_pressman::worker::{Act, Reply, Worker};
+use pressman_core::{Bus, Error, JobState};
 use rig::{PRINTER, Rig, wait};
 
 fn start(rig: &Rig, user: Option<&str>) -> (Worker, Receiver<Reply>) {

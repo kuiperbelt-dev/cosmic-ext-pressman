@@ -11,11 +11,11 @@ use std::time::{Duration, SystemTime};
 use cosmic::app::Task;
 use cosmic::iced::futures::StreamExt;
 use cosmic::iced::futures::channel::mpsc;
-use print_queue_core::{Client, Error, Job};
+use pressman_core::{Client, Error, Job};
 
 use crate::document::{self, Kind, Refusal, Store, Use};
+use crate::on_path;
 use crate::preview::Key;
-use crate::{clock, on_path};
 
 const PREVIEWER: &str = "cosmic-ext-previewer";
 const OPENER: &str = "xdg-open";
@@ -250,7 +250,11 @@ impl Viewer {
                 (Ok((path, _)), Use::Preview) => show(&inner, key, &path),
                 (Ok((path, fresh)), Use::Open) => open(&inner, key, &path, fresh),
                 (Err(why), _) => {
-                    say!("{} job {} is not shown: {why:?}", clock(), key.0);
+                    cosmic_ext_log::error!(
+                        "document-failed",
+                        "Job {}: the document was not shown: {why:?}",
+                        key.0
+                    );
                     (inner.reply)(Event::Failed(key, why));
                 }
             }
@@ -266,9 +270,9 @@ impl Viewer {
         let bus = self.0.bus.lock().ok().and_then(|b| b.clone());
         if shown
             && let Some(bus) = bus
-            && let Err(e) = tell_to_close(&bus, service)
+            && tell_to_close(&bus, service).is_err()
         {
-            say!("{} the preview was not closed: {e}", clock());
+            cosmic_ext_log::debug!("preview-close-failed", "The preview was not closed");
         }
         if let Some(store) = &self.0.store {
             store.end();
@@ -335,7 +339,11 @@ fn failed_open(inner: &Inner, key: Key, path: &Path, fresh: bool) {
     if fresh && let Some(store) = &inner.store {
         store.remove(path);
     }
-    say!("{} job {} was not opened", clock(), key.0);
+    cosmic_ext_log::error!(
+        "open-failed",
+        "Job {}: no program opened the document",
+        key.0
+    );
     (inner.reply)(Event::Failed(key, Refusal::NoProgram));
 }
 
@@ -410,7 +418,10 @@ fn show(inner: &Arc<Inner>, key: Key, path: &Path) {
         }
         // Installed, and not started by the bus: started here, it says nothing when it closes.
         Err(e) if absent(&e) => {
-            say!("{} the previewer is not on the bus: {e}", clock());
+            cosmic_ext_log::debug!(
+                "previewer-started",
+                "The previewer is not on the bus, starting it"
+            );
             match Command::new(PREVIEWER)
                 .arg(path)
                 .stdin(Stdio::null())
@@ -430,8 +441,12 @@ fn show(inner: &Arc<Inner>, key: Key, path: &Path) {
                 }
             }
         }
-        Err(e) => {
-            say!("{} the previewer did not show job {}: {e}", clock(), key.0);
+        Err(_) => {
+            cosmic_ext_log::error!(
+                "preview-failed",
+                "Job {}: the previewer did not show the document",
+                key.0
+            );
             inner.drop_shown();
             (inner.reply)(Event::Failed(key, Refusal::NoProgram));
         }

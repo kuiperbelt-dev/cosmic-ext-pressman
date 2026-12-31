@@ -6,22 +6,24 @@ use cosmic::iced::{Alignment, Color, Length, Rectangle};
 use cosmic::surface::action::app_popup;
 use cosmic::widget::{self, button, column, container, mouse_area, row};
 use cosmic::{Element, Theme, theme};
-use print_queue_core::words::{
-    JobStatus, PrinterStatus, Trouble, job_title, printer_says, told_apart,
-};
-use print_queue_core::{JobState, Printer, job_controls, printer_controls};
+use pressman_core::words::{JobStatus, PrinterStatus, Trouble, printer_says, told_apart};
+use pressman_core::{JobState, Printer, job_controls, printer_controls};
+
+use crate::words::{hint, job_status, printer_status};
 
 use super::{Applet, Message};
 use crate::model::{Link, Row, how_far, progress};
 use crate::popup::{Badge, Face, Section};
-use crate::ui::style;
+use crate::ui::{by_key, style};
 use crate::{fl, icons};
 
-const ROW: f32 = 56.0;
+/// The height of a job's row: a title, a progress bar and a line, with room around them.
+fn row_height() -> f32 {
+    48.0 + f32::from(theme::spacing().space_xxs)
+}
 const THUMB: f32 = 34.0;
 /// Two buttons, or "Undo" or "Start over" in their place.
 const END: f32 = 96.0;
-const BUTTON: f32 = 32.0;
 /// Wide enough for "Resume" and "Pause".
 const PAUSE: f32 = 96.0;
 const MORE: f32 = 20.0;
@@ -102,37 +104,10 @@ fn faded(mut color: Color, alpha: f32) -> Color {
 
 /// The track under the icon and its badge, filled as far as the job on the printer is.
 fn track<'a>(face: Face, width: f32) -> Element<'a, Message> {
-    let part = face.bar.unwrap_or(0.0).clamp(0.0, 1.0);
+    let (job, part) = face.bar.unwrap_or_default();
     let trouble = face.badge == Some(Badge::Trouble);
-    let piece = move |wide: f32, filled: bool| {
-        container(widget::Space::new().height(Length::Fixed(BAR)))
-            .width(Length::Fixed(wide))
-            .style(move |t: &Theme| {
-                let cosmic = t.cosmic();
-                let color: Color = match (filled, trouble) {
-                    (true, false) => cosmic.accent_color().into(),
-                    (true, true) => cosmic.warning_color().into(),
-                    (false, _) => faded(cosmic.on_bg_color().into(), 0.2),
-                };
-                container::Style {
-                    background: Some(color.into()),
-                    border: cosmic::iced::Border {
-                        radius: cosmic.corner_radii.radius_xs.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }
-            })
-    };
-    let filled = (width * part).round();
-    let mut bar = widget::row::with_capacity(2);
-    if filled > 0.0 {
-        bar = bar.push(piece(filled, true));
-    }
-    if filled < width {
-        bar = bar.push(piece(width - filled, false));
-    }
-    bar.into()
+    let bar = style::gliding(part, trouble, Length::Fixed(width), BAR, 0.2);
+    by_key::column(vec![(job, bar)], Length::Fixed(width))
 }
 
 /// The icon on the panel, or nothing at all. It stays while its popup is open.
@@ -270,8 +245,8 @@ fn header<'a>(printers: &[Printer], printer: &'a Printer) -> Element<'a, Message
     let status = PrinterStatus::of(printer);
     let trouble = matches!(status, PrinterStatus::Trouble(_));
     let state = match told_apart(printers, printer) {
-        Some(apart) => format!("{apart} · {}", status.text()),
-        None => status.text().to_owned(),
+        Some(apart) => format!("{apart} · {}", printer_status(status)),
+        None => printer_status(status),
     };
     let names = column::with_capacity(2)
         .push(style::line(widget::text::heading(printer.title.as_str())))
@@ -304,8 +279,9 @@ fn header<'a>(printers: &[Printer], printer: &'a Printer) -> Element<'a, Message
             theme::Button::Standard
         })
         .name(words)
+        .padding(0)
         .width(Length::Fixed(PAUSE))
-        .height(Length::Fixed(BUTTON))
+        .height(Length::Fixed(f32::from(theme::spacing().space_l)))
         .on_press(message)
         .into()
     } else {
@@ -318,7 +294,10 @@ fn header<'a>(printers: &[Printer], printer: &'a Printer) -> Element<'a, Message
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
         .padding([0, sp.space_m])
-        .height(Length::Fixed(44.0))
+        // Two lines, or the button where that is higher.
+        .height(Length::Fixed(
+            f32::from(sp.space_l).max(40.0) + f32::from(sp.space_xxxs),
+        ))
         .push(sign)
         .push(names)
         .push(end)
@@ -334,7 +313,9 @@ fn icon_button<'a>(name: &'static str, words: String, on_press: Message) -> Elem
 }
 
 fn space<'a>() -> Element<'a, Message> {
-    widget::Space::new().width(Length::Fixed(BUTTON)).into()
+    widget::Space::new()
+        .width(Length::Fixed(style::icon_side()))
+        .into()
 }
 
 /// The buttons of a row, or the way back from its deletion.
@@ -353,8 +334,9 @@ fn end<'a>(app: &Applet, entry: &Row, printer: &Printer) -> Element<'a, Message>
         )
         .class(theme::Button::Standard)
         .name(words)
+        .padding(0)
         .width(Length::Fill)
-        .height(Length::Fixed(BUTTON))
+        .height(Length::Fixed(f32::from(theme::spacing().space_l)))
         .on_press(Message::Undo(id))
         .into();
     }
@@ -397,8 +379,22 @@ fn end<'a>(app: &Applet, entry: &Row, printer: &Printer) -> Element<'a, Message>
         .into()
 }
 
+/// Where a job's row is shown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Popup,
+    /// The small window, which says a job's page in the printer's line and its trouble with what
+    /// to do about it.
+    Window,
+}
+
+/// A job that could not be printed and has left the queue.
+fn failed(app: &Applet, entry: &Row) -> bool {
+    entry.gone && app.model.ending(entry.job.id) == JobStatus::Failed
+}
+
 /// The lines under a job's title.
-fn state<'a>(app: &Applet, entry: &Row, printer: &Printer) -> Element<'a, Message> {
+fn state<'a>(app: &Applet, entry: &Row, printer: &Printer, place: Place) -> Element<'a, Message> {
     let job = &entry.job;
     if let Some(words) = app.note(job.id) {
         return style::caption(words.to_owned(), style::muted).into();
@@ -411,10 +407,20 @@ fn state<'a>(app: &Applet, entry: &Row, printer: &Printer) -> Element<'a, Messag
         } else {
             JobStatus::Deleted
         };
-        return style::caption(status.text(None), style::muted).into();
+        return style::caption(job_status(status, None), style::muted).into();
     }
     if entry.gone {
-        return style::caption(app.model.ending(job.id).text(None), style::muted).into();
+        let words = job_status(app.model.ending(job.id), None);
+        let colored = place == Place::Window && failed(app, entry);
+        return style::caption(
+            words,
+            if colored {
+                style::warning
+            } else {
+                style::muted
+            },
+        )
+        .into();
     }
     let (status, done, total) = how_far(job, Some(printer), pages);
     let trouble = status.is_trouble();
@@ -427,40 +433,60 @@ fn state<'a>(app: &Applet, entry: &Row, printer: &Printer) -> Element<'a, Messag
         && status != JobStatus::StartsOver
     {
         // The same words as the window's row; the bar says how far the job got.
-        let words = status.text(total);
+        let words = match (place, status) {
+            (Place::Window, JobStatus::Trouble(t)) => hint(t),
+            (Place::Window, _) => count.unwrap_or_else(|| job_status(status, total)),
+            (Place::Popup, _) => job_status(status, total),
+        };
         return column::with_capacity(2)
             .spacing(2)
             // Room for the letters that reach below the line in the title above.
             .padding([4, 0, 0, 0])
-            .push(style::progress(part, trouble))
+            .push(by_key::column(
+                vec![(job.id, style::progress(part, trouble))],
+                Length::Fill,
+            ))
             .push(style::caption(words, words_style))
             .into();
     }
     let words = match status {
+        JobStatus::Waiting if place == Place::Window => None,
+        JobStatus::Trouble(t) if place == Place::Window => Some(hint(t)),
         JobStatus::Waiting => count,
-        JobStatus::Printing { .. } => Some(status.text(total)),
+        JobStatus::Printing { .. } => Some(job_status(status, total)),
         other => {
-            let parts = [Some(other.text(total)), count];
+            let parts = [Some(job_status(other, total)), count];
             Some(parts.into_iter().flatten().collect::<Vec<_>>().join(" · "))
         }
     };
-    style::caption(words.unwrap_or_else(|| status.text(total)), words_style).into()
+    style::caption(
+        words.unwrap_or_else(|| job_status(status, total)),
+        words_style,
+    )
+    .into()
 }
 
-fn line<'a>(app: &'a Applet, entry: &'a Row, printer: &'a Printer) -> Element<'a, Message> {
+pub fn line<'a>(
+    app: &'a Applet,
+    entry: &'a Row,
+    printer: &'a Printer,
+    place: Place,
+) -> Element<'a, Message> {
     let sp = theme::spacing();
     let job = &entry.job;
-    let faint = entry.gone || app.model.pending(job.id).is_some();
+    let kept = place == Place::Window && failed(app, entry);
+    let faint = (entry.gone && !kept) || app.model.pending(job.id).is_some();
     let title = style::body(
-        job_title(job),
+        crate::words::job_title(job),
         if faint { style::faint } else { style::plain },
     );
     let names = column::with_capacity(2)
         .push(style::line(title))
-        .push(state(app, entry, printer))
+        .push(state(app, entry, printer, place))
         .width(Length::Fill);
     let mut picture = app.pictures.picture(job, THUMB, faint);
-    if !faint && app.can_preview(job) {
+    // The small window has no keyboard to close a preview with.
+    if place == Place::Popup && !faint && app.can_preview(job) {
         picture = mouse_area(picture)
             .on_press(Message::Peek(job.id))
             .interaction(cosmic::iced::mouse::Interaction::Pointer)
@@ -470,7 +496,7 @@ fn line<'a>(app: &'a Applet, entry: &'a Row, printer: &'a Printer) -> Element<'a
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
         .padding([0, sp.space_xs, 0, sp.space_m])
-        .height(Length::Fixed(ROW))
+        .height(Length::Fixed(row_height()))
         .push(picture)
         .push(names)
         .push(
@@ -491,7 +517,7 @@ fn section<'a>(app: &'a Applet, section: &'a Section) -> Option<Element<'a, Mess
     let mut col =
         column::with_capacity(section.rows.len() + 2).push(header(&app.model.printers, printer));
     for entry in &section.rows {
-        col = col.push(line(app, entry, printer));
+        col = col.push(line(app, entry, printer, Place::Popup));
     }
     if let Some(more) = section.more {
         // Empty rather than "0 more" when the rest have left while the line has to stay.
@@ -539,20 +565,12 @@ fn popup(app: &Applet) -> Element<'_, Message> {
         };
         list = list.push(
             container(style::body(words, style::muted))
-                .height(Length::Fixed(44.0))
+                .height(Length::Fixed(f32::from(sp.space_l + sp.space_xs)))
                 .center_x(Length::Fill)
                 .align_y(Alignment::Center),
         );
     }
     let open = entry(fl!("open-queue"), Message::OpenQueue);
-    let settings = entry(
-        if app.settings_missing {
-            fl!("printer-program-missing")
-        } else {
-            fl!("add-remove-printers")
-        },
-        Message::PrinterSettings,
-    );
     // Under the printers, so that nothing under the pointer moves.
     let refused = app.popup.said().map(|words| {
         container(style::caption(words.to_owned(), style::warning)).padding([
@@ -562,12 +580,11 @@ fn popup(app: &Applet) -> Element<'_, Message> {
             sp.space_m,
         ])
     });
-    let all = column::with_capacity(5)
+    let all = column::with_capacity(4)
         .push(container(widget::scrollable(list)).max_height(tall(app.screens.values().copied())))
         .push_maybe(refused)
         .push(divider())
         .push(open)
-        .push(settings)
         .padding([sp.space_xs, 0])
         .width(Length::Fill);
     mouse_area(all)

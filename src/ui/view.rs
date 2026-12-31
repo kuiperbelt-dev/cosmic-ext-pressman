@@ -5,29 +5,32 @@ use cosmic::widget::menu::{self, Item};
 use cosmic::widget::{self, button, column, row};
 use cosmic::{Element, theme};
 use cosmic_ext_parts::{empty, sidebar as parts};
-use print_queue_core::words::{PrinterStatus, Trouble, printer_says, told_apart};
-use print_queue_core::{JobState, Printer, printer_controls};
+use pressman_core::words::{PrinterStatus, Trouble, printer_says, told_apart};
+use pressman_core::{Finding, JobState, Printer, printer_controls};
+
+use crate::words::printer_status;
 
 use super::app::{App, MenuAction, Message};
-use super::{rows, style};
+use super::setting::SetupMessage;
+use super::{rows, setting_view, style};
 use crate::keys::{self, Command};
 use crate::model::{Link, Tab};
 use crate::{fl, icons};
 
-const FOOTER: f32 = 40.0;
 /// Wide enough for "Resume" and "Pause", so that the button stays put.
 const PAUSE: f32 = 112.0;
 const MENU: f32 = 230.0;
-const TABS: f32 = 230.0;
 
-/// The Queue and Finished switch.
+/// The Queue, Finished and Setup switch.
 fn tabs(app: &App) -> Element<'_, Message> {
     let tabs = widget::segmented_control::horizontal(&app.tabs).on_activate(Message::Tab);
-    widget::container(tabs).width(Length::Fixed(TABS)).into()
+    // Each of the three has the theme's padding around its words.
+    let width = 300.0 + f32::from(10 * theme::spacing().space_s.saturating_sub(16));
+    widget::container(tabs).width(Length::Fixed(width)).into()
 }
 
 pub fn header_center(app: &App) -> Vec<Element<'_, Message>> {
-    if app.model.printer().is_none() || app.form().tight {
+    if app.model.printer().is_none() || app.adding_printers() || app.form().tight {
         return Vec::new();
     }
     vec![tabs(app)]
@@ -56,9 +59,10 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
         Item::ButtonDisabled(pause, None, MenuAction(Command::PauseResume))
     };
     let file = vec![
-        pause,
+        item(Command::AddPrinter, app.enabled(Command::AddPrinter)),
         Item::Divider,
-        item(Command::PrinterSettings, true),
+        item(Command::PrintEnvelope, true),
+        pause,
         Item::Divider,
         item(Command::Quit, true),
     ];
@@ -104,6 +108,7 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
     let view = vec![
         item(Command::ShowQueue, true),
         item(Command::ShowFinished, true),
+        item(Command::ShowSetup, app.enabled(Command::ShowSetup)),
         act(Command::NextPrinter),
         Item::Divider,
         item(Command::Info, app.enabled(Command::Info)),
@@ -131,6 +136,9 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
     vec![bar]
 }
 
+/// How wide a printer's picture is in the list.
+const PICTURE: f32 = 48.0;
+
 fn status_style(status: PrinterStatus) -> style::TextStyle {
     match status {
         PrinterStatus::Trouble(_) => style::warning,
@@ -138,20 +146,65 @@ fn status_style(status: PrinterStatus) -> style::TextStyle {
     }
 }
 
+/// Under a printer's name: what tells it from another, its state, and what is to know about it.
+fn side_line(app: &App, printer: &Printer, status: PrinterStatus) -> (String, bool) {
+    let overview = &app.setting.overview;
+    let mut twice = false;
+    let mut look = false;
+    for finding in &overview.findings {
+        match finding {
+            Finding::Twice { queue, .. } if *queue == printer.name => twice = true,
+            Finding::Paper { queue, .. } | Finding::Another { queue, .. }
+                if *queue == printer.name =>
+            {
+                look = true;
+            }
+            _ => {}
+        }
+    }
+    match status {
+        PrinterStatus::Trouble(_) => return (printer_status(status), true),
+        PrinterStatus::NotConnected => return (printer_status(status), false),
+        _ => {}
+    }
+    // Of a printer set up twice, the one that would go says so.
+    let goes = twice
+        && app
+            .twins(&printer.name)
+            .is_some_and(|(keep, _)| keep != printer.name);
+    if look || (twice && !goes) {
+        return (fl!("needs-a-look"), true);
+    }
+    if goes {
+        return (fl!("same-printer"), false);
+    }
+    let state = printer_status(status);
+    let default = overview.default.as_deref() == Some(printer.name.as_str());
+    if default && app.model.printers.len() > 1 {
+        (fl!("status-default", status = state), false)
+    } else {
+        (state, false)
+    }
+}
+
 fn sidebar(app: &App) -> Element<'_, Message> {
     let sp = theme::spacing();
     let form = app.form();
+    let adding = app.adding_printers();
     let picked = app.model.printer().map(|p| p.name.as_str());
-    let mut list = Vec::with_capacity(app.model.printers.len());
+    let mut list = Vec::with_capacity(app.model.printers.len() + 1);
+    list.push(add_printer(app, form.tight));
     for printer in &app.model.printers {
         let status = PrinterStatus::of(printer);
-        let selected = picked == Some(printer.name.as_str());
+        let selected = !adding && picked == Some(printer.name.as_str());
         let count = app.model.queued(&printer.name).count();
         let apart = told_apart(&app.model.printers, printer);
+        let (state, look) = side_line(app, printer, status);
         let state = match apart {
-            Some(apart) => format!("{apart} · {}", status.text()),
-            None => status.text().to_owned(),
+            Some(apart) => format!("{apart} · {state}"),
+            None => state,
         };
+        let color: style::TextStyle = if look { style::warning } else { style::muted };
         let names = column::with_capacity(2)
             .push(style::line(style::body(
                 printer.title.as_str(),
@@ -161,33 +214,43 @@ fn sidebar(app: &App) -> Element<'_, Message> {
                     style::plain
                 },
             )))
-            .push(style::line(style::caption(state, status_style(status))))
+            .push(style::line(style::caption(state, color)))
             .width(Length::Fill);
+        let icon = || {
+            if look && !matches!(status, PrinterStatus::Trouble(_)) {
+                icons::warning()
+            } else {
+                icons::printer(status, printer.kind)
+            }
+        };
+        // Where the sidebar has names it has room for the picture.
+        let shown = (!form.tight)
+            .then(|| app.picture_of(printer, PICTURE))
+            .flatten()
+            .unwrap_or_else(|| {
+                let sign = widget::container(style::sign(icon(), look));
+                match form.tight {
+                    true => sign.into(),
+                    false => sign.center_x(Length::Fixed(PICTURE)).into(),
+                }
+            });
         let content = row::with_capacity(3)
             .spacing(sp.space_xs)
             .align_y(Alignment::Center)
-            .push(style::sign(
-                icons::printer(status, printer.kind),
-                matches!(status, PrinterStatus::Trouble(_)),
-            ))
+            .push(shown)
             .push(names)
             .push_maybe((count > 0).then(|| style::caption(count.to_string(), style::muted)));
         let pick = Message::Printer(printer.name.clone());
         let title = full_name(&app.model.printers, printer);
         list.push(if form.tight {
-            let sign = style::sign(
-                icons::printer(status, printer.kind),
-                matches!(status, PrinterStatus::Trouble(_)),
-            );
-            icon_entry(sign, selected, title, pick)
+            icon_entry(style::sign(icon(), look), selected, title, pick)
         } else {
-            style::side_button(content, selected, title, pick)
+            style::side_button(content, selected, title, sp.space_xs, pick)
         });
     }
-    let foot = Some(add_printers(form.tight));
     widget::container(parts::panel(
         list,
-        foot,
+        None,
         Length::Fixed(form.sidebar()),
         false,
     ))
@@ -204,49 +267,44 @@ fn icon_entry<'a>(
 ) -> Element<'a, Message> {
     let icon = widget::container(icon).center_x(Length::Fill);
     widget::tooltip(
-        style::side_button(icon, selected, words.clone(), on_press),
+        style::side_button(icon, selected, words.clone(), 0, on_press),
         widget::text::body(words),
         widget::tooltip::Position::Right,
     )
     .into()
 }
 
-/// The way to the program that adds and removes printers, under the list of them.
-fn add_printers<'a>(tight: bool) -> Element<'a, Message> {
+/// "Add printer", the first line of the list of printers.
+fn add_printer<'a>(app: &App, tight: bool) -> Element<'a, Message> {
     let sp = theme::spacing();
+    let selected = app.adding_printers();
+    let plus = || {
+        widget::icon(
+            widget::icon::from_name("list-add-symbolic")
+                .size(16)
+                .handle(),
+        )
+        .size(16)
+    };
+    let words = fl!("add-printer-title");
+    let press = Message::Setup(SetupMessage::OpenAdd);
+    if tight {
+        return icon_entry(plus(), selected, words, press);
+    }
     let content = row::with_capacity(2)
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
-        .push(
-            widget::icon(
-                widget::icon::from_name("list-add-symbolic")
-                    .size(16)
-                    .handle(),
-            )
-            .size(16),
-        )
-        .push(style::line(style::body(
-            fl!("add-remove-printers"),
-            style::muted,
-        )));
-    let words = fl!("add-remove-printers");
-    if tight {
-        let plus = widget::icon::from_name("list-add-symbolic")
-            .size(16)
-            .handle();
-        icon_entry(
-            widget::icon(plus).size(16),
-            false,
-            words,
-            Message::PrinterSettings,
-        )
-    } else {
-        style::side_button(content, false, words, Message::PrinterSettings)
-    }
+        .push(plus().class(theme::Svg::custom(|t| widget::svg::Style {
+            color: Some(t.cosmic().accent_text_color().into()),
+        })))
+        .push(style::line(
+            widget::text::heading(words.clone()).class(theme::Text::Custom(style::accent)),
+        ));
+    style::side_button(content, selected, words, sp.space_xs, press)
 }
 
 /// The printer's name, with what tells it from another of that name.
-fn full_name(printers: &[Printer], printer: &Printer) -> String {
+pub(super) fn full_name(printers: &[Printer], printer: &Printer) -> String {
     match told_apart(printers, printer) {
         Some(apart) => format!("{} · {apart}", printer.title),
         None => printer.title.clone(),
@@ -263,8 +321,8 @@ fn under_name<'a>(
 ) -> Element<'a, Message> {
     let other = status == PrinterStatus::Trouble(Trouble::Other);
     let state = match apart {
-        Some(apart) => format!("{apart} · {}", status.text()),
-        None => status.text().to_owned(),
+        Some(apart) => format!("{apart} · {}", printer_status(status)),
+        None => printer_status(status),
     };
     let Some(words) = printer_says(printer).filter(|_| other) else {
         return style::line(style::caption(state, color)).into();
@@ -297,11 +355,6 @@ fn strip<'a>(app: &'a App, printer: &'a Printer) -> Element<'a, Message> {
         .align_y(Alignment::Center)
         .push(style::circle(icons::printer(status, printer.kind), trouble))
         .push(names);
-    let filter = status == PrinterStatus::Trouble(Trouble::FilterMissing);
-    if filter {
-        strip = strip
-            .push(button::standard(fl!("add-remove-printers")).on_press(Message::PrinterSettings));
-    }
     let can = printer_controls(printer);
     if can.pause || can.resume {
         let (icon, words, message) = if can.resume {
@@ -333,8 +386,13 @@ fn strip<'a>(app: &'a App, printer: &'a Printer) -> Element<'a, Message> {
             theme::Button::Standard
         })
         .name(words.clone())
-        .width(Length::Fixed(if compact { 40.0 } else { PAUSE }))
-        .height(Length::Fixed(32.0))
+        .padding(0)
+        .width(Length::Fixed(if compact {
+            f32::from(sp.space_l + sp.space_xxs)
+        } else {
+            PAUSE
+        }))
+        .height(Length::Fixed(f32::from(sp.space_l)))
         .on_press(message);
         strip = if compact {
             strip.push(widget::tooltip(
@@ -346,15 +404,6 @@ fn strip<'a>(app: &'a App, printer: &'a Printer) -> Element<'a, Message> {
             strip.push(pause)
         };
     }
-    // With no list of printers there is no entry under it.
-    if !filter && !app.printers_listed() {
-        strip = strip.push(
-            button::icon(widget::icon::from_name("emblem-system-symbolic").size(16))
-                .name(fl!("add-remove-printers"))
-                .tooltip(fl!("add-remove-printers"))
-                .on_press(Message::PrinterSettings),
-        );
-    }
     strip = strip.push(
         button::icon(widget::icon::from_name("dialog-information-symbolic").size(16))
             .name(fl!("info"))
@@ -362,7 +411,8 @@ fn strip<'a>(app: &'a App, printer: &'a Printer) -> Element<'a, Message> {
             .on_press(Message::PrinterInfo),
     );
     widget::container(strip)
-        .height(Length::Fixed(56.0))
+        // The printer's sign and two lines.
+        .height(Length::Fixed(48.0 + f32::from(sp.space_xxs)))
         .align_y(Alignment::Center)
         .into()
 }
@@ -452,7 +502,7 @@ pub fn row_menu<'a>(app: &'a App, cursor: Option<usize>) -> Element<'a, Message>
             .class(theme::Button::MenuItem)
             .name(words)
             .width(Length::Fill)
-            .padding([sp.space_xxs, sp.space_xs])
+            .padding([style::line_padding(), f32::from(sp.space_xs)])
             .on_press_maybe(on.then_some(Message::Command(command)));
         // The entry the keyboard is on is tinted like a selected row.
         list = list.push(style::row(entry, cursor == Some(at), false));
@@ -513,35 +563,58 @@ fn footer<'a>(app: &'a App) -> Element<'a, Message> {
         .height(if several && compact {
             Length::Shrink
         } else {
-            Length::Fixed(FOOTER)
+            Length::Fixed(f32::from(sp.space_l + sp.space_xxs))
         })
         .align_y(Alignment::Center)
         .into()
 }
 
+/// The list of printers beside `page`.
+fn beside<'a>(app: &'a App, page: Element<'a, Message>) -> Element<'a, Message> {
+    let sp = theme::spacing();
+    let mut whole = row::with_capacity(2).spacing(sp.space_s);
+    if app.printers_listed() {
+        whole = whole.push(sidebar(app));
+    }
+    widget::container(whole.push(page))
+        .padding([0, sp.space_s])
+        .height(Length::Fill)
+        .into()
+}
+
 pub fn content(app: &App) -> Element<'_, Message> {
     let sp = theme::spacing();
+    if app.adding_printers() {
+        return beside(app, setting_view::add_page(app));
+    }
     let Some(printer) = app.model.printer() else {
         return match app.model.link {
-            Link::Connecting => widget::Space::new()
+            Link::Connecting | Link::Up => widget::Space::new()
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into(),
             Link::Lost => empty::page("dialog-warning-symbolic", fl!("server-lost"))
                 .buttons(Some((fl!("try-again"), Message::LookAgain)))
                 .view(),
-            Link::Up => {
-                let settings = Some((fl!("add-printer"), Message::PrinterSettings));
-                empty::page("printer-symbolic", fl!("no-printers"))
-                    .buttons(settings)
-                    .view()
-            }
         };
     };
+    let switch = || {
+        app.form()
+            .tight
+            .then(|| widget::container(tabs(app)).center_x(Length::Fill))
+    };
+    if app.model.tab() == Tab::Setup {
+        let page = column::with_capacity(2)
+            .spacing(sp.space_xxs)
+            .push_maybe(switch())
+            .push(setting_view::setup_page(app, printer))
+            .width(Length::Fill);
+        return beside(app, page.into());
+    }
     let list = if app.model.rows.is_empty() {
         let words = match app.model.tab() {
-            Tab::Queue => fl!("no-jobs"),
-            Tab::Finished => fl!("no-finished"),
+            Tab::Queue | Tab::Setup => fl!("no-jobs"),
+            Tab::Finished => fl!("no-history"),
         };
         empty::page("printer-symbolic", words).view()
     } else {
@@ -559,11 +632,7 @@ pub fn content(app: &App) -> Element<'_, Message> {
     // siblings, and with it how far it is scrolled, when the switch comes and goes.
     let top = column::with_capacity(2)
         .spacing(sp.space_xxs)
-        .push_maybe(
-            app.form()
-                .tight
-                .then(|| widget::container(tabs(app)).center_x(Length::Fill)),
-        )
+        .push_maybe(switch())
         .push(strip(app, printer));
     let page = column::with_capacity(3)
         .spacing(sp.space_xxs)
@@ -571,12 +640,5 @@ pub fn content(app: &App) -> Element<'_, Message> {
         .push(list)
         .push(footer(app))
         .width(Length::Fill);
-    let mut whole = row::with_capacity(2).spacing(sp.space_s);
-    if app.printers_listed() {
-        whole = whole.push(sidebar(app));
-    }
-    widget::container(whole.push(page))
-        .padding([0, sp.space_s])
-        .height(Length::Fill)
-        .into()
+    beside(app, page.into())
 }
