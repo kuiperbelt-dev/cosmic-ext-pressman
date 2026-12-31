@@ -2,13 +2,13 @@
 
 # Pressman
 
-A print manager for the COSMIC desktop. Add and set up printers, check their ink, manage what is printing and what is waiting, and print envelopes. A panel icon shows the current job, with pause and delete.
+A print manager for COSMIC. Add and set up printers, check their ink, manage what is printing and what is waiting, and print envelopes with addresses from your contacts.
 
 [Manual](docs/MANUAL.md) · [kuiperbelt.dev/pressman](https://kuiperbelt.dev/pressman/) · [What's new](CHANGELOG.md)
 
 ![The queue window with three printers and six jobs](docs/images/queue.png)
 
-You see the first page of your own jobs, so you know which one is which. You can print a finished job again, send a waiting one to another printer, and get a notification when the printer jams.
+A panel icon shows the current job, with pause and delete. You see the first page of your own jobs, so you know which one is which. You can print a finished job again, send a waiting one to another printer, and get a notification when the printer jams.
 
 - **Printers:** **+ Add printer** finds those on the network or on a cable. **Setup** has paper, sides, color, ink levels and a test page that shows colors, sharpness and true size.
 - **Jobs:** hold, release, reorder, move and delete them.
