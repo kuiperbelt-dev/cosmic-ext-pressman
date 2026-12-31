@@ -18,9 +18,9 @@ $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recomme
     libssl-dev libwayland-dev libxkbcommon-dev pkg-config
 
 if [ "${1:-}" = deps ]; then
-    # The tests run a private print server, with its filters, and read documents in a sandbox.
+    # The tests run a private print server, with its filters, read documents in a sandbox and draw letters.
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        bubblewrap cups cups-client cups-filters dbus ghostscript openssl poppler-utils python3 util-linux
+        bubblewrap cups cups-client cups-filters dbus fonts-noto-core ghostscript openssl poppler-utils python3 util-linux
     exit 0
 fi
 
