@@ -1,39 +1,33 @@
-<img src="res/dev.kuiperbelt.Pressman.svg" alt="" width="96" align="right">
+<img src="https://raw.githubusercontent.com/kuiperbelt-dev/cosmic-ext-pressman/main/res/dev.kuiperbelt.Pressman.svg" alt="" width="96" align="right">
 
 # Pressman
 
 A print manager for COSMIC. Add and set up printers, check their ink, manage what is printing and what is waiting, and print envelopes with addresses from your contacts.
 
-[Manual](docs/MANUAL.md) · [kuiperbelt.dev/pressman](https://kuiperbelt.dev/pressman/) · [What's new](CHANGELOG.md)
+[Manual](https://github.com/kuiperbelt-dev/cosmic-ext-pressman/blob/main/docs/MANUAL.md) · [kuiperbelt.dev/pressman](https://kuiperbelt.dev/pressman/) · [What's new](https://github.com/kuiperbelt-dev/cosmic-ext-pressman/blob/main/CHANGELOG.md)
 
-![The queue window with three printers and six jobs](docs/images/queue.png)
+![The queue window with three printers and six jobs](https://raw.githubusercontent.com/kuiperbelt-dev/cosmic-ext-pressman/main/docs/images/queue.png)
 
 A panel icon shows the current job, with pause and delete. You see the first page of your own jobs, so you know which one is which. You can print a finished job again, send a waiting one to another printer, and get a notification when the printer jams.
 
-- **Printers:** **+ Add printer** finds those on the network or on a cable. **Setup** has paper, sides, color, ink levels and a test page that shows colors, sharpness and true size.
-- **Jobs:** hold, release, reorder, move and delete them.
-- **Envelopes:** **File > Print envelope…**, with addresses from your contacts, typed or from the "Contacts" button. A picture shows how to put each one in.
+**+ Add printer** finds printers on the network or on a cable, and **Setup** has paper, sides, color, ink levels and a test page that shows colors, sharpness and true size. Jobs can be held, released, reordered, moved and deleted. **File > Print envelope…** takes an address you type or one from your contacts, and a picture shows how to put the envelope in.
 
-Coming from Print Queue? It is the same app under a new name. Your settings and saved addresses come along.
+Pressman was called Print Queue before. Your settings and saved addresses come along.
 
 ## Install
 
-Add my package source once, and you get updates with the rest of your system:
+For Pop!_OS, Ubuntu 24.04 or newer, Debian 13, and Fedora 44 and 45, on 64-bit Intel and AMD processors. Pressman is made for COSMIC; the panel icon and the notifications don't work without it.
+
+On Pop!_OS, Ubuntu and Debian, add my package source once, and you get updates with the rest of your system:
 
 ```sh
-curl -LO https://apt.kuiperbelt.dev/kuiperbelt-archive.deb
+wget https://apt.kuiperbelt.dev/kuiperbelt-archive.deb
 sudo apt install ./kuiperbelt-archive.deb
 sudo apt update
 sudo apt install cosmic-ext-pressman
 ```
 
 After that all my apps are in COSMIC Store too.
-
-If you'd rather not add it, download the `.deb` from the [releases page](https://github.com/kuiperbelt-dev/cosmic-ext-pressman/releases), open a terminal in the folder it's in, and run:
-
-```sh
-sudo apt install ./cosmic-ext-pressman_*_amd64.deb
-```
 
 On Fedora:
 
@@ -43,7 +37,7 @@ sudo curl -Lo /etc/yum.repos.d/kuiperbelt.repo \
 sudo dnf install cosmic-ext-pressman
 ```
 
-It's for Pop!_OS, Ubuntu 24.04 or newer, Debian 13, and Fedora 44 and 45, on 64-bit Intel and AMD processors. Pressman is made for COSMIC; the panel icon and the notifications don't work without it.
+To install without the package source, download the `.deb` from the [releases page](https://github.com/kuiperbelt-dev/cosmic-ext-pressman/releases), open a terminal in that folder and run `sudo apt install ./cosmic-ext-pressman_*_amd64.deb`. The Fedora `.rpm` is on the same page.
 
 It works with the printers of CUPS, the printing system of your computer. If you also install [Previewer](https://github.com/kuiperbelt-dev/cosmic-ext-previewer), you can look at all the pages of a job.
 
@@ -66,7 +60,7 @@ Click the icon to pause or delete a job. **Open queue** opens the window, where 
 - It doesn't ask for a password. What the print server refuses says **Not allowed**.
 - "Page 5 of 12" shows only if your printer reports it.
 - Only PDF, PNG and JPEG files show their first page. On Ubuntu 24.04 the system may block that, and you see a file icon.
-- A print server other than your own computer is chosen with `CUPS_SERVER`, and the connection isn't encrypted.
+- Another computer's print server can only be chosen with the `CUPS_SERVER` variable, and the connection isn't encrypted.
 - If you quit while a preview is open, Previewer closes too.
 - English only.
 
@@ -97,10 +91,6 @@ just build-release
 sudo just install
 ```
 
-`tools/build-deb.sh` makes the `.deb`. Run it on Ubuntu 24.04 with Rust installed; it gets the rest with `apt`.
-
-`just test` starts print servers of its own under `/tmp` and never uses yours. It needs `cups`, `cups-client`, `dbus` and `python3`.
-
 ## Feedback and contributing
 
 My apps don't phone home, so I only know what you tell me. What broke, what's missing, what gets on your nerves? [Send feedback](https://kuiperbelt.dev/feedback/) or open an [issue](https://github.com/kuiperbelt-dev/cosmic-ext-pressman/issues). Tell me if you like something, too.
@@ -109,7 +99,7 @@ If you like to tinker, it's all here. Take Pressman apart, build your own versio
 
 ## License
 
-[GPL-3.0-or-later](LICENSE). The package includes some GPL-3.0-only code from COSMIC, so the package as a whole is GPL-3.0. [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) lists everything built into it.
+[GPL-3.0-or-later](https://github.com/kuiperbelt-dev/cosmic-ext-pressman/blob/main/LICENSE). The package includes some GPL-3.0-only code from COSMIC, so the package as a whole is GPL-3.0. [THIRD-PARTY-LICENSES.md](https://github.com/kuiperbelt-dev/cosmic-ext-pressman/blob/main/THIRD-PARTY-LICENSES.md) lists everything built into it.
 
 COSMIC is a trademark of System76, Inc. Pressman is an independent project and is not affiliated with or endorsed by System76.
 
