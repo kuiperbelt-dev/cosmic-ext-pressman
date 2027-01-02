@@ -112,7 +112,8 @@ Ctrl+click or Shift+click selects several jobs. The buttons below the list act o
 
 ![Print envelope](images/envelope.png)
 
-**File > Print envelope…**, or right-click Pressman's icon and choose **Print envelope**.
+**File > Print envelope…**, or right-click Pressman's icon and choose **Print envelope**. **Print envelope** is also
+in the app library.
 
 - Type or paste the address in **To**. A name offers addresses from your contacts.
 - The picture shows the envelope as it will print.
